@@ -138,31 +138,108 @@ void showAppSnack(
   // it is, [_SnackIcon] lifts it onto that surface's contrast floor.
   final effectiveAccent = accent ?? _toneColor(context.t, tone);
   final effective = duration ?? (action != null ? kSnackAction : kSnackShort);
+  final target = host?.context ?? context;
+  final scaler = MediaQuery.textScalerOf(target);
+  // Keep the entire row for the message if Undo would leave less than
+  // eight em. Material's built-in overflow layout still reserves 40%.
+  final stacked = action != null &&
+      MediaQuery.sizeOf(target).width - 72 - 34 - 48 -
+              TextPainter.computeWidth(
+                text: TextSpan(
+                  text: action.label,
+                  style: Theme.of(target).textTheme.labelLarge,
+                ),
+                textScaler: scaler,
+                textDirection: Directionality.of(target),
+              ) <
+          scaler.scale(13.5) * 8;
+  final line = Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      _SnackIcon(icon: glyph, accent: effectiveAccent),
+      const SizedBox(width: 10),
+      Flexible(child: _SnackMessage(message, stacked: stacked)),
+    ],
+  );
   final snackBar = SnackBar(
     duration: effective,
-    // Keep the action on the text's row: Material's default wraps a button
-    // wider than 25 % onto its own line, which makes an undo toast twice as
-    // tall as the strip a [SnackHost] reserves for it. Messages here are
-    // short; the text wraps before the action does.
+    // The same lifetime and native action apply in either layout.
+    persist: action != null,
     actionOverflowThreshold: 1,
     content: _AutoDismiss(
       duration: effective,
       holdForScreenReader: action != null,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _SnackIcon(icon: glyph, accent: effectiveAccent),
-          const SizedBox(width: 10),
-          Flexible(child: Text(message)),
-        ],
-      ),
+      child: stacked
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                line,
+                Align(alignment: AlignmentDirectional.centerEnd, child: action),
+              ],
+            )
+          : line,
     ),
-    action: action,
+    action: stacked ? null : action,
   );
   final closed = host != null
-      ? host._show(snackBar, message, hasIcon: true)
+      ? host._show(snackBar, message, stacked: stacked)
       : messenger.showSnackBar(snackBar).closed;
   if (onClosed != null) closed?.then(onClosed);
+}
+
+// Floating margin, content padding and a little headroom for line rounding.
+const double _snackInsets = 52;
+
+double _actionHeight(TextScaler scaler, bool stacked) =>
+    stacked ? math.max(48.0, scaler.scale(20) + 16) : 0;
+
+/// The strip belongs to the current sheet, which can be much shorter than
+/// the window. Publish its height to the snack even as the keyboard moves.
+class _SnackSpace extends InheritedWidget {
+  const _SnackSpace({required this.height, required super.child});
+
+  final double height;
+
+  @override
+  bool updateShouldNotify(_SnackSpace oldWidget) => height != oldWidget.height;
+}
+
+/// Keep Undo fixed and the whole message accessible for long meal names.
+class _SnackMessage extends StatelessWidget {
+  const _SnackMessage(this.message, {required this.stacked});
+
+  final String message;
+  final bool stacked;
+
+  @override
+  Widget build(BuildContext context) {
+    final strip = context.dependOnInheritedWidgetOfExactType<_SnackSpace>();
+    final media = MediaQuery.of(context);
+    final height = strip?.height ??
+        (media.size.height - media.viewInsets.bottom - media.padding.vertical) * .6;
+    final maxHeight = math.max(
+      media.textScaler.scale(16),
+      height - _snackInsets - _actionHeight(media.textScaler, stacked),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        final text = Text(message);
+        final painter = TextPainter(
+          text: TextSpan(text: message, style: DefaultTextStyle.of(context).style),
+          textDirection: Directionality.of(context),
+          textScaler: media.textScaler,
+        )..layout(maxWidth: box.maxWidth);
+        final needsScroll = painter.height > maxHeight;
+        painter.dispose();
+        if (!needsScroll) return text;
+        return SizedBox(
+          height: maxHeight,
+          child: SingleChildScrollView(primary: false, child: text),
+        );
+      },
+    );
+  }
 }
 
 /// Toast surface INSIDE a modal sheet that stays open after actions (add-meal,
@@ -183,6 +260,7 @@ class SnackHost extends StatefulWidget {
     this.enabled = true,
     this.currentRouteOnly = false,
     this.measureToast = false,
+    this.minPinnedHeight = 0,
   });
 
   final Widget child;
@@ -196,6 +274,10 @@ class SnackHost extends StatefulWidget {
   /// For scrollable sheets that can yield space to multiline feedback.
   /// Fixed-header editors retain their established reservation until adapted.
   final bool measureToast;
+
+  /// Below this height scroll the header and results together. Opt in only
+  /// with a shrink-wrapping column and a loose Flexible scroll area.
+  final double minPinnedHeight;
 
   static final List<_SnackHostState> _hosts = <_SnackHostState>[];
 
@@ -227,7 +309,7 @@ class _SnackHostState extends State<SnackHost> {
   ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _current;
   bool _visible = false;
   String _message = '';
-  bool _hasIcon = false;
+  bool _stacked = false;
   String? _actionLabel;
 
   ScaffoldMessengerState? get _messenger => _messengerKey.currentState;
@@ -268,14 +350,14 @@ class _SnackHostState extends State<SnackHost> {
   Future<SnackBarClosedReason>? _show(
     SnackBar snackBar,
     String message, {
-    required bool hasIcon,
+    required bool stacked,
   }) {
     final messenger = _messenger;
     if (messenger == null) return null;
     setState(() {
       _visible = true;
       _message = message;
-      _hasIcon = hasIcon;
+      _stacked = stacked;
       _actionLabel = snackBar.action?.label;
     });
     final controller = messenger.showSnackBar(snackBar);
@@ -295,7 +377,9 @@ class _SnackHostState extends State<SnackHost> {
     final theme = Theme.of(context);
     final scaler = MediaQuery.textScalerOf(context);
     final twoLines = 2 * scaler.scale(13.5) * 1.5;
-    if (!widget.measureToast) return math.max(48.0, twoLines + 28) + 24;
+    if (!widget.measureToast && !_stacked) {
+      return math.max(48.0, twoLines + 28) + 24;
+    }
     final direction = Directionality.of(context);
     final style = theme.snackBarTheme.contentTextStyle ?? AppType.ui(13.5);
     double measure(String text, TextStyle style, double maxWidth) {
@@ -316,20 +400,48 @@ class _SnackHostState extends State<SnackHost> {
     // 40 px inset (snackBarTheme.insetPadding) plus 2 x 16 content padding.
     final textWidth = math.max(
       1.0,
-      width - 72 - (_hasIcon ? 34 : 0) - actionWidth,
+      width - 72 - 34 - actionWidth,
     );
     final textHeight = measure(_message, style, textWidth);
+    final extra = _actionHeight(scaler, _stacked);
     return math.max(48.0, math.max(twoLines, textHeight) + 28) +
+        extra +
         24 +
         MediaQuery.viewPaddingOf(context).bottom;
+  }
+
+  Widget _content() {
+    if (widget.minPinnedHeight == 0) return widget.child;
+    // Measure inside the animated padding, including intermediate frames.
+    // Keep the search field mounted as the keyboard changes the viewport.
+    return LayoutBuilder(
+      builder: (context, box) {
+        final scrollAll = box.maxHeight < widget.minPinnedHeight;
+        return SingleChildScrollView(
+          primary: false,
+          physics: scrollAll ? null : const NeverScrollableScrollPhysics(),
+          child: ConstrainedBox(
+            // Unbounded height lets the inner list take its natural height.
+            constraints: BoxConstraints(
+              maxHeight: scrollAll ? double.infinity : box.maxHeight,
+            ),
+            child: widget.child,
+          ),
+        );
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        // A message must leave at least one row of the sheet in reach.
         final reserve = _visible
-            ? _toastReserve(context, constraints.maxWidth)
+            ? math.min(
+                _toastReserve(context, constraints.maxWidth),
+                math.max(0.0, constraints.maxHeight - 64),
+              )
             : 0.0;
         return ScaffoldMessenger(
           key: _messengerKey,
@@ -342,7 +454,7 @@ class _SnackHostState extends State<SnackHost> {
                 ),
                 curve: Curves.easeOutCubic,
                 padding: EdgeInsets.only(bottom: reserve),
-                child: widget.child,
+                child: _content(),
               ),
               Positioned(
                 left: 0,
@@ -351,11 +463,14 @@ class _SnackHostState extends State<SnackHost> {
                 height: reserve,
                 child: IgnorePointer(
                   ignoring: !_visible,
-                  child: const Scaffold(
-                    backgroundColor: Colors.transparent,
-                    // The sheet already lifts itself above the keyboard.
-                    resizeToAvoidBottomInset: false,
-                    body: SizedBox.shrink(),
+                  child: _SnackSpace(
+                    height: reserve - MediaQuery.viewPaddingOf(context).bottom,
+                    child: const Scaffold(
+                      backgroundColor: Colors.transparent,
+                      // The sheet already lifts itself above the keyboard.
+                      resizeToAvoidBottomInset: false,
+                      body: SizedBox.shrink(),
+                    ),
                   ),
                 ),
               ),
@@ -392,17 +507,22 @@ class _AutoDismiss extends StatefulWidget {
 
 class _AutoDismissState extends State<_AutoDismiss> {
   Timer? _timer;
-  bool _screenReader = false;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A reader may start or stop while an undo is on screen. Give the
+    // action its full dwell time when the reader stops.
+    if (widget.holdForScreenReader &&
+        MediaQuery.accessibleNavigationOf(context)) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
     // Slightly after the snackbar duration: gives the built-in timer priority
     // but steps in when it does not fire.
-    _timer = Timer(widget.duration + const Duration(milliseconds: 400), () {
+    _timer ??= Timer(widget.duration + const Duration(milliseconds: 400), () {
       if (!mounted) return;
-      // The setting as of the last build, so a change meanwhile counts.
-      if (widget.holdForScreenReader && _screenReader) return;
       // removeCurrentSnackBar (not hideCurrentSnackBar): removes IMMEDIATELY
       // without exit animation, so it is gone even with animations off.
       ScaffoldMessenger.maybeOf(
@@ -418,10 +538,7 @@ class _AutoDismissState extends State<_AutoDismiss> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    _screenReader = MediaQuery.accessibleNavigationOf(context);
-    return widget.child;
-  }
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Small icon that pops in on appearance (easeOutBack scale).

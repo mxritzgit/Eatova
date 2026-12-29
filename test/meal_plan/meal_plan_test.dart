@@ -402,6 +402,14 @@ void main() {
         plan().copyWith(day: DateTime(2026, 9, day)),
     ];
     raw.writes.clear();
+    await expectLater(
+      f.store.addPlannedMeals([
+        days.first,
+        days.first.copyWith(slot: MealSlot.lunch),
+      ]),
+      throwsArgumentError,
+    );
+    expect(raw.writes, isEmpty);
     await f.store.savePlannedMeals(days);
     expect(raw.writes.first, unorderedEquals([for (final p in days) p.id]));
     expect([for (final p in f.store.plannedMeals) p.day]..sort(), [
@@ -484,11 +492,17 @@ void main() {
       final p = plan();
       await f.store.savePlannedMeal(p);
       await f.store.removePlannedMeal(p);
+      await expectLater(
+        f.store.savePlannedMeal(p.copyWith(servings: 2)),
+        throwsStateError,
+      );
+      expect(f.store.plannedMeals, isEmpty);
       await f.settle();
       f.dispose();
       final next = _Fixture(raw: raw);
       await next.boot();
       expect(next.store.plannedMeals, isEmpty);
+      await expectLater(next.store.editPlannedMeal(plan()), throwsStateError);
       await next.cache.clear();
       expect(raw.snapshot.keys.where((k) => k.endsWith('.A')), isEmpty);
     },

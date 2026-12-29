@@ -3,6 +3,7 @@
 // clamp.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/day_nutrition.dart';
@@ -82,7 +83,15 @@ void main() {
       '160 von 130 Gramm, 30 g drüber',
     );
     expect(find.text('160'), findsOneWidget);
-    expect(find.text('/130 g'), findsOneWidget);
+    // Text finders alone also match a goal clipped after the first digit.
+    final goal = tester.renderObject<RenderParagraph>(find.text('/130 g'));
+    final visibleWidth =
+        goal.localToGlobal(Offset(goal.size.width, 0)).dx -
+        goal.localToGlobal(Offset.zero).dx;
+    expect(
+      visibleWidth,
+      greaterThanOrEqualTo(goal.getMaxIntrinsicWidth(double.infinity) - 0.5),
+    );
     expect(find.byKey(const ValueKey('today-macros-missing')), findsNothing);
     semantics.dispose();
   });
@@ -104,9 +113,10 @@ void main() {
           consumed: const MacroProgress(
             proteinG: 48,
             carbsG: 90,
-            fatG: 20,
-            kcal: 900,
+            fatG: 80,
+            kcal: 1500,
             proteinMissing: 2,
+            fatMissing: 1,
             entriesMissingMacros: 2,
           ),
         ),
@@ -116,10 +126,13 @@ void main() {
       settle: true,
     );
     expect(find.text('≥48'), findsOneWidget);
+    expect(find.text('≤${deL10n.todayMacroLeft(82)}'), findsOneWidget);
+    expect(find.text('≥${deL10n.todayMacroOver(10)}'), findsOneWidget);
     expect(find.text('90'), findsOneWidget, reason: 'carbs are complete');
+    expect(find.text(deL10n.todayMacroLeft(150)), findsOneWidget);
     expect(
       tester.getSemantics(find.bySemanticsLabel('Protein')).value,
-      startsWith(deL10n.todayMacroProgressValueAtLeast(48, 130)),
+      deL10n.todayMacroProgressValueAtLeast(48, 130),
     );
     expect(
       find.text(deL10n.foodMacrosMissingEntries(2)),

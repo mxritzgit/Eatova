@@ -108,6 +108,15 @@ class FixlaufServer {
   int get heldReads => _held.length;
   int get heldWrites => _heldWrites.length;
 
+  /// The profile can reach the device before the rest of the boot snapshot.
+  void releaseProfileRead() {
+    final held = _held.singleWhere(
+      (read) => read.snapshot.request!.url.path.endsWith('/profiles'),
+    );
+    _held.remove(held);
+    held.completer.complete(held.snapshot);
+  }
+
   /// Answers every held GET with the snapshot captured at request time.
   void releaseReads() {
     final pending = List.of(_held);

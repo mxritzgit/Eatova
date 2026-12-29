@@ -61,11 +61,13 @@ class _PlanEditorState extends State<_PlanEditor> {
     super.didChangeDependencies();
     if (!_servingsFilled) {
       _servingsFilled = true;
-      _servings.text = formatDecimalInput(
-        widget.plan?.servings ?? 1,
-        context.l10n,
-        maxFractionDigits: 3,
-      );
+      final servings = widget.plan?.servings ?? 1.0;
+      final l = context.l10n;
+      final text = formatDecimalInput(servings, l, maxFractionDigits: 3);
+      // Editing only the day or slot must preserve a finer typed fraction.
+      _servings.text = parseRecipeServings(text) == servings
+          ? text
+          : servings.toString().replaceFirst('.', l.localeName == 'de' ? ',' : '.');
     }
   }
 
@@ -106,7 +108,7 @@ class _PlanEditorState extends State<_PlanEditor> {
       lastDate: last,
       confirmLabel: context.l10n.mealPlanDateConfirm,
     );
-    if (selected != null && mounted) {
+    if (selected != null && mounted && !DateUtils.isSameDay(_day, selected)) {
       setState(() {
         _day = selected;
         // The choices were days after the previous day.
@@ -152,10 +154,13 @@ class _PlanEditorState extends State<_PlanEditor> {
               servings: amount,
             ),
       ];
-      final result = also.isEmpty
+      final result = widget.plan != null
+          ? await widget.store.editPlannedMeal(plan)
+          : also.isEmpty
           ? await widget.store.savePlannedMeal(plan)
           : await widget.store.savePlannedMeals([plan, ...also]);
       if (!mounted) return;
+      if (ModalRoute.of(context)?.isActive != true) return;
       showAppSnack(
         context,
         result == SyncDelivery.delivered
@@ -163,7 +168,7 @@ class _PlanEditorState extends State<_PlanEditor> {
             : context.l10n.mealPlanSavedOffline,
         icon: AppIcons.checkCircle,
       );
-      Navigator.pop(context);
+      finishOwnRoute(context);
     } catch (error) {
       if (mounted) {
         setState(() => _error = _mealPlanErrorText(error, context.l10n));
@@ -188,22 +193,185 @@ class _PlanEditorState extends State<_PlanEditor> {
     ),
   );
 
+  Widget _header(BuildContext context) {
+    final l = context.l10n;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: SheetTitle(
+                widget.plan == null ? l.mealPlanAdd : l.mealPlanEdit,
+              ),
+            ),
+            const SizedBox(width: 8),
+            SheetCloseButton(
+              buttonKey: const ValueKey('meal-plan-editor-close'),
+              tooltip: l.commonClose,
+              onTap: _saving ? null : () => Navigator.of(context).maybePop(),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          _recipe == null ? l.mealPlanEditorIntro : l.mealPlanEditorDetails,
+          style: AppType.ui(14, color: context.t.ink2, height: 1.4),
+        ),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+
+  /// Keep the search field mounted while building only nearby matches.
+  Widget _picker(BuildContext context) {
+    final l = context.l10n;
+    final recipes = [
+      for (final recipe in [
+        ...widget.store.visibleUserRecipes,
+        ...recipeCatalogForLocale(l.localeName),
+      ])
+        if (_query.isEmpty ||
+            foldRecipeSearchText(recipe.displayTitle(l)).contains(_query))
+          recipe,
+    ];
+    return CustomScrollView(
+      key: const ValueKey('meal-plan-editor-scroll'),
+      controller: _scroll,
+      shrinkWrap: true,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _header(context),
+                SheetField(
+                  label: l.mealPlanChooseRecipe,
+                  hint: narrowWithLargeText(context)
+                      ? l.foodSearchButtonTooltip
+                      : l.mealPlanSearchRecipe,
+                  onChanged: (value) =>
+                      setState(() => _query = foldRecipeSearchText(value)),
+                ),
+                if (recipes.isEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    l.mealPlanNoRecipes,
+                    style: AppType.ui(14, color: context.t.ink2),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          sliver: SliverList.builder(
+            itemCount: recipes.length,
+            itemBuilder: (context, index) => _choice(context, recipes[index]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _choice(BuildContext context, FitnessRecipe recipe) {
+    final l = context.l10n;
+    final t = context.t;
+    // A picker, not a suggestion: avoided foods stay listed with a hint.
+    final avoided = widget.store.profile.foodAvoidances;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _chooseRecipe(recipe),
+        borderRadius: BorderRadius.circular(rControl),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(rControl),
+                child: SizedBox(
+                  width: 64,
+                  height: 70,
+                  child: RecipePhoto(recipe: recipe),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      recipe.displayTitle(l),
+                      style: AppType.display(
+                        16,
+                        color: t.ink,
+                        height: 1.25,
+                      ),
+                    ),
+                    if (_perServing(recipe, l) case final summary?) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        summary,
+                        key: ValueKey(
+                          'meal-plan-pick-nutrition-${recipe.slug}',
+                        ),
+                        style: AppType.ui(
+                          13,
+                          weight: FontWeight.w600,
+                          color: t.ink2,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Text(
+                      recipe.displayPortion(l),
+                      style: AppType.ui(
+                        13,
+                        color: t.ink2,
+                        height: 1.4,
+                      ),
+                    ),
+                    if (recipe.avoidedFoods(avoided).isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      RecipeAvoidHint(
+                        recipe: recipe,
+                        avoided: avoided,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Icon(
+                AppIcons.chevronRight,
+                color: t.ink3,
+                size: AppIconSize.standard,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildForm(BuildContext context) {
     final l = context.l10n;
     final t = context.t;
-    final recipes =
-        [
-              ...widget.store.visibleUserRecipes,
-              ...recipeCatalogForLocale(l.localeName),
-            ]
-            .where(
-              (r) => foldRecipeSearchText(
-                r.title,
-              ).contains(foldRecipeSearchText(_query)),
-            )
-            .toList();
-    // A picker, not a suggestion: avoided foods stay listed with a hint.
-    final avoided = widget.store.profile.foodAvoidances;
+    // The user's recipes may still be loading when the picker opens.
+    if (_recipe == null) {
+      return SafeArea(
+        top: false,
+        child: ListenableBuilder(
+          listenable: widget.store,
+          builder: (context, _) => _picker(context),
+        ),
+      );
+    }
     // showEatovaSheet supplies the keyboard inset and the height cap; the
     // form only keeps clear of the home indicator.
     return SafeArea(
@@ -216,233 +384,118 @@ class _PlanEditorState extends State<_PlanEditor> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: HeadingSemantics(
-                    level: 1,
-                    child: Text(
-                      widget.plan == null ? l.mealPlanAdd : l.mealPlanEdit,
-                      style: sheetTitleStyle(t),
-                    ),
+            _header(context),
+            _PlannerSurface(
+              color: t.brandSurface,
+              padding: const EdgeInsets.all(14),
+              child: RecipePhotoRow(
+                recipe: _recipe!,
+                photoWidth: 86,
+                photoHeight: 98,
+                child: Text(
+                  _recipe!.displayTitle(context.l10n),
+                  style: AppType.display(
+                    20,
+                    color: t.onBrandSurface,
+                    height: 1.2,
                   ),
                 ),
-                const SizedBox(width: 8),
-                SheetCloseButton(
-                  buttonKey: const ValueKey('meal-plan-editor-close'),
-                  tooltip: l.commonClose,
-                  onTap: _saving
-                      ? null
-                      : () => Navigator.of(context).maybePop(),
-                ),
-              ],
+              ),
             ),
-            const SizedBox(height: 8),
-            Text(
-              _recipe == null ? l.mealPlanEditorIntro : l.mealPlanEditorDetails,
-              style: AppType.ui(14, color: t.ink2, height: 1.4),
-            ),
-            const SizedBox(height: 20),
-            if (_recipe == null) ...[
-              SheetField(
-                label: l.mealPlanChooseRecipe,
-                hint: l.mealPlanSearchRecipe,
-                onChanged: (value) => setState(() => _query = value),
-              ),
-              const SizedBox(height: 8),
-              if (recipes.isEmpty)
-                Text(l.mealPlanNoRecipes, style: AppType.ui(14, color: t.ink2)),
-              for (final recipe in recipes.take(50))
-                Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: () => _chooseRecipe(recipe),
-                    borderRadius: BorderRadius.circular(rControl),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      child: Row(
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(rControl),
-                            child: SizedBox(
-                              width: 64,
-                              height: 70,
-                              child: RecipePhoto(recipe: recipe),
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  recipe.displayTitle(context.l10n),
-                                  style: AppType.display(
-                                    16,
-                                    color: t.ink,
-                                    height: 1.25,
-                                  ),
-                                ),
-                                if (_perServing(recipe, l)
-                                    case final summary?) ...[
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    summary,
-                                    key: ValueKey(
-                                      'meal-plan-pick-nutrition-${recipe.slug}',
-                                    ),
-                                    style: AppType.ui(
-                                      13,
-                                      weight: FontWeight.w600,
-                                      color: t.ink2,
-                                      height: 1.4,
-                                    ),
-                                  ),
-                                ],
-                                const SizedBox(height: 6),
-                                Text(
-                                  recipe.displayPortion(l),
-                                  style: AppType.ui(
-                                    13,
-                                    color: t.ink2,
-                                    height: 1.4,
-                                  ),
-                                ),
-                                if (recipe
-                                    .avoidedFoods(avoided)
-                                    .isNotEmpty) ...[
-                                  const SizedBox(height: 6),
-                                  RecipeAvoidHint(
-                                    recipe: recipe,
-                                    avoided: avoided,
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                          Icon(
-                            AppIcons.chevronRight,
-                            color: t.ink3,
-                            size: AppIconSize.standard,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+            if (widget.plan == null) ...[
+              const SizedBox(height: 12),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: SoftPillButton(
+                  key: const ValueKey('meal-plan-editor-change'),
+                  label: l.mealPlanEditorChange,
+                  icon: AppIcons.swapHoriz,
+                  tone: SoftPillTone.neutral,
+                  onTap: _saving ? null : () => _chooseRecipe(null),
                 ),
-            ] else ...[
-              _PlannerSurface(
-                color: t.brandSurface,
-                padding: const EdgeInsets.all(14),
-                child: RecipePhotoRow(
-                  recipe: _recipe!,
-                  photoWidth: 86,
-                  photoHeight: 98,
-                  child: Text(
-                    _recipe!.displayTitle(context.l10n),
-                    style: AppType.display(
-                      20,
-                      color: t.onBrandSurface,
-                      height: 1.2,
-                    ),
-                  ),
-                ),
-              ),
-              if (widget.plan == null) ...[
-                const SizedBox(height: 12),
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: SoftPillButton(
-                    key: const ValueKey('meal-plan-editor-change'),
-                    label: l.mealPlanEditorChange,
-                    icon: AppIcons.swapHoriz,
-                    tone: SoftPillTone.neutral,
-                    onTap: _saving ? null : () => _chooseRecipe(null),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 24),
-              _EditorLabel(l.mealPlanDayLabel),
-              _DayField(
-                label: l.mealPlanDayLabel,
-                text: DateFormat.yMMMMEEEEd(l.localeName).format(_day),
-                onTap: _saving ? null : _chooseDay,
-              ),
-              const SizedBox(height: 20),
-              _EditorLabel(l.mealPlanSlotLabel),
-              IgnorePointer(
-                ignoring: _saving,
-                child: MealSlotPicker(
-                  keyPrefix: 'meal-plan-slot-',
-                  selected: _slot,
-                  onSelected: (slot) => setState(() => _slot = slot),
-                ),
-              ),
-              const SizedBox(height: 20),
-              _EditorLabel(l.mealPlanServings),
-              _ServingsStepper(
-                controller: _servings,
-                label: l.mealPlanServings,
-                enabled: !_saving,
-                onChanged: () => setState(() {}),
-                errorText: _amount == null
-                    ? numberInputHint(NumberInput.parse(_servings.text), l) ??
-                          l.mealPlanServingsError
-                    : null,
-              ),
-              if (widget.plan == null && _followingDays.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                _EditorLabel(l.mealPlanCookAheadLabel),
-                Semantics(
-                  container: true,
-                  label: l.mealPlanCookAheadLabel,
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final day in _followingDays)
-                        FilterChipPill(
-                          key: ValueKey('meal-plan-also-${localDayKey(day)}'),
-                          // As in the week strip; the full date is spoken.
-                          label: '${todayWeekdayShort(day, l)} ${day.day}',
-                          semanticLabel: DateFormat.MMMMEEEEd(
-                            l.localeName,
-                          ).format(day),
-                          selected: _alsoDays.contains(localDayKey(day)),
-                          onTap: _saving
-                              ? null
-                              : () => setState(() {
-                                  final key = localDayKey(day);
-                                  if (!_alsoDays.remove(key)) {
-                                    _alsoDays.add(key);
-                                  }
-                                }),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: kSpace8),
-                Text(l.mealPlanCookAheadHint, style: AppType.subhead(t.ink2)),
-              ],
-              const SizedBox(height: kSpace20),
-              Text(l.mealPlanSnapshotHint, style: AppType.subhead(t.ink3)),
-              if (_error != null) ...[
-                const SizedBox(height: 12),
-                SignalNote(
-                  _error!,
-                  tone: t.danger,
-                  icon: AppIcons.error,
-                  boxed: true,
-                ),
-              ],
-              const SizedBox(height: 22),
-              PrimaryActionButton(
-                key: const ValueKey('meal-plan-save'),
-                label: _saving ? l.mealPlanSaving : l.commonSave,
-                icon: AppIcons.check,
-                onTap: _saving || _amount == null ? null : _save,
               ),
             ],
+            const SizedBox(height: 24),
+            _EditorLabel(l.mealPlanDayLabel),
+            _DayField(
+              label: l.mealPlanDayLabel,
+              text: DateFormat.yMMMMEEEEd(l.localeName).format(_day),
+              onTap: _saving ? null : _chooseDay,
+            ),
+            const SizedBox(height: 20),
+            _EditorLabel(l.mealPlanSlotLabel),
+            IgnorePointer(
+              ignoring: _saving,
+              child: MealSlotPicker(
+                keyPrefix: 'meal-plan-slot-',
+                selected: _slot,
+                onSelected: (slot) => setState(() => _slot = slot),
+              ),
+            ),
+            const SizedBox(height: 20),
+            _EditorLabel(l.mealPlanServings),
+            _ServingsStepper(
+              controller: _servings,
+              label: l.mealPlanServings,
+              enabled: !_saving,
+              onChanged: () => setState(() {}),
+              errorText: _amount == null
+                  ? numberInputHint(NumberInput.parse(_servings.text), l) ??
+                        l.mealPlanServingsError
+                  : null,
+            ),
+            if (widget.plan == null && _followingDays.isNotEmpty) ...[
+              const SizedBox(height: 20),
+              _EditorLabel(l.mealPlanCookAheadLabel),
+              Semantics(
+                container: true,
+                label: l.mealPlanCookAheadLabel,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final day in _followingDays)
+                      FilterChipPill(
+                        key: ValueKey('meal-plan-also-${localDayKey(day)}'),
+                        // As in the week strip; the full date is spoken.
+                        label: '${todayWeekdayShort(day, l)} ${day.day}',
+                        semanticLabel: DateFormat.MMMMEEEEd(
+                          l.localeName,
+                        ).format(day),
+                        selected: _alsoDays.contains(localDayKey(day)),
+                        onTap: _saving
+                            ? null
+                            : () => setState(() {
+                                final key = localDayKey(day);
+                                if (!_alsoDays.remove(key)) {
+                                  _alsoDays.add(key);
+                                }
+                              }),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: kSpace8),
+              Text(l.mealPlanCookAheadHint, style: AppType.subhead(t.ink2)),
+            ],
+            const SizedBox(height: kSpace20),
+            Text(l.mealPlanSnapshotHint, style: AppType.subhead(t.ink3)),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              SignalNote(
+                _error!,
+                tone: t.danger,
+                icon: AppIcons.error,
+                boxed: true,
+              ),
+            ],
+            const SizedBox(height: 22),
+            PrimaryActionButton(
+              key: const ValueKey('meal-plan-save'),
+              label: _saving ? l.mealPlanSaving : l.commonSave,
+              icon: AppIcons.check,
+              onTap: _saving || _amount == null ? null : _save,
+            ),
           ],
         ),
       ),
@@ -453,6 +506,7 @@ class _PlanEditorState extends State<_PlanEditor> {
 /// "610 kcal · 58 g protein" for one serving of [recipe] in the picker;
 /// null while either value is unknown.
 String? _perServing(FitnessRecipe recipe, AppLocalizations l) {
+  if (recipe.hasUnclearNutritionBasis) return null;
   final nutrition = recipe.displayNutrition;
   final kcal = nutrition.caloriesKcal, protein = nutrition.proteinG;
   if (kcal == null || protein == null) return null;

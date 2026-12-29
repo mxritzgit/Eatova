@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 ///
 /// The meal-slot glyphs come from the shared `SlotIconTile`; these are the
 /// Today-only ones.
-enum TodayGlyph { flame, pulse, dumbbell, plus, chevron }
+enum TodayGlyph { flame, pulse, dumbbell, plus }
 
 class TodayGlyphIcon extends StatelessWidget {
   const TodayGlyphIcon(this.glyph, {super.key, this.color, this.size});
@@ -35,7 +35,7 @@ class TodayGlyphIcon extends StatelessWidget {
 /// Stroke width per glyph as in the design's SVGs; null = filled (the flame).
 double? _strokeOf(TodayGlyph glyph) => switch (glyph) {
   TodayGlyph.flame => null,
-  TodayGlyph.pulse || TodayGlyph.dumbbell || TodayGlyph.chevron => 2,
+  TodayGlyph.pulse || TodayGlyph.dumbbell => 2,
   TodayGlyph.plus => 2.4,
 };
 
@@ -81,11 +81,6 @@ Path _pathOf(TodayGlyph glyph) => _paths.putIfAbsent(
         ..lineTo(12, 19)
         ..moveTo(5, 12)
         ..lineTo(19, 12),
-    TodayGlyph.chevron =>
-      Path()
-        ..moveTo(9, 6)
-        ..lineTo(15, 12)
-        ..lineTo(9, 18),
   },
 );
 

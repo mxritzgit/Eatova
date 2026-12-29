@@ -4,8 +4,9 @@
 // session end cancel, the Monday text naming the weekly check, a tap opening
 // the weigh-in sheet. Both reminders ride on one OS permission.
 
+import 'dart:async';
+
 import 'package:clock/clock.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eatova/src/app/home_store.dart';
@@ -15,15 +16,19 @@ import 'package:eatova/src/services/health_service.dart';
 import 'package:eatova/src/services/local_cache.dart';
 import 'package:eatova/src/services/notification_service.dart';
 import 'package:eatova/src/services/weigh_in_reminder_planner.dart';
-import 'package:eatova/src/widgets/common/app_snack.dart';
 
-void _noopSnack(
-  String message, {
-  IconData icon = Icons.info_outline_rounded,
-  SnackTone tone = SnackTone.positive,
-  Duration? duration,
-  SnackBarAction? action,
-}) {}
+import '../outbox/outbox_test_helpers.dart' show SnackCapture;
+
+class _Scale extends NoopHealthService implements HealthWeightSource {
+  @override
+  Future<bool> ensureWeightAccess() async => true;
+
+  @override
+  Future<List<WeightSample>> readWeightSamples(
+    DateTime from,
+    DateTime to,
+  ) async => [WeightSample(kg: 78, measuredAt: to)];
+}
 
 class _Notifications
     implements
@@ -31,12 +36,15 @@ class _Notifications
         NotificationPermissionProbe,
         NotificationScopedCancel {
   bool grant = true;
+  Completer<void>? holdInit;
   int requests = 0;
   int nudgeCancels = 0;
   final List<List<NotificationSpec>> scheduled = <List<NotificationSpec>>[];
 
   @override
-  Future<void> init() async {}
+  Future<void> init() async {
+    await holdInit?.future;
+  }
 
   @override
   Future<bool> requestPermission() async {
@@ -61,15 +69,23 @@ class _Notifications
   Future<void> cancelStaleSchedules({restore = const []}) async {}
 }
 
-HomeStore _store(LocalCache cache, NotificationService notifications) =>
-    HomeStore(
-      sync: null,
-      health: const NoopHealthService(),
-      notificationService: notifications,
-      initialUserName: 'Test',
-      emitSnack: _noopSnack,
-      debugCache: cache,
-    );
+HomeStore _store(
+  LocalCache cache,
+  NotificationService notifications, {
+  HealthService health = const NoopHealthService(),
+  SnackCapture? snacks,
+}) {
+  final store = HomeStore(
+    sync: null,
+    health: health,
+    notificationService: notifications,
+    initialUserName: 'Test',
+    emitSnack: (snacks ?? SnackCapture()).call,
+    debugCache: cache,
+  );
+  addTearDown(store.dispose);
+  return store;
+}
 
 bool _weighIn(NotificationSpec spec) => spec.payload == AppEntry.weighIn.id;
 
@@ -138,6 +154,32 @@ void main() {
 
   group('im Store', () {
     test(
+      'eine frühe Wahl erhält die jeweils andere gespeicherte Erinnerung',
+      () => withClock(Clock.fixed(_wednesday), () async {
+        for (final morningFirst in [false, true]) {
+          final cache = LocalCache(InMemoryKeyValueStore(), 'user-a');
+          final notifications = _Notifications();
+          final store = _store(cache, notifications);
+          if (morningFirst) {
+            await cache.writeNotificationsEnabled(true);
+            await store.setWeighInReminderEnabled(true);
+            await store.refreshNotificationPermission();
+          } else {
+            await cache.writeWeighInReminderEnabled(true);
+            await store.setNotificationsEnabled(true);
+          }
+          await store.initNotificationsFromCache();
+          expect(notifications.requests, 1);
+          expect(store.weighInReminderState, ReminderState.active);
+          expect(store.reminderState, ReminderState.active);
+          final plan = notifications.scheduled.last;
+          expect(plan.where(_weighIn), hasLength(8));
+          expect(plan.where((s) => !_weighIn(s)), isNotEmpty);
+        }
+      }),
+    );
+
+    test(
       'an: fragt das System und plant neben der Abend-Erinnerung; ein Aus '
       'der einen laesst die andere stehen',
       () => withClock(Clock.fixed(_wednesday), () async {
@@ -202,13 +244,16 @@ void main() {
     );
 
     test(
-      'eine Wiegung vor 07:30 streicht die heutige Erinnerung sofort',
+      'die Erinnerung folgt auch Korrektur, Löschen, Undo und Health-Import',
       // Monday 06:50.
       () => withClock(Clock.fixed(DateTime(2026, 7, 13, 6, 50)), () async {
         final notifications = _Notifications();
+        final snacks = SnackCapture();
         final store = _store(
           LocalCache(InMemoryKeyValueStore(), 'user-a'),
           notifications,
+          health: _Scale(),
+          snacks: snacks,
         );
         await store.setWeighInReminderEnabled(true);
         bool today(NotificationSpec spec) =>
@@ -221,6 +266,43 @@ void main() {
 
         expect(notifications.scheduled.last.where(_weighIn), isNotEmpty);
         expect(notifications.scheduled.last.where(today), isEmpty);
+
+        final id = store.weightLog.entries.single.id!;
+        await store.updateWeighIn(id, kg: 80, at: DateTime(2026, 7, 12, 6));
+        expect(notifications.scheduled.last.where(today), hasLength(1));
+        await store.updateWeighIn(id, kg: 80, at: clock.now());
+        expect(notifications.scheduled.last.where(today), isEmpty);
+        await store.deleteWeighIn(id);
+        expect(notifications.scheduled.last.where(today), hasLength(1));
+        snacks.actions.last!.onPressed();
+        await pumpEventQueue();
+        expect(notifications.scheduled.last.where(today), isEmpty);
+
+        await store.deleteWeighIn(store.weightLog.entries.single.id!);
+        expect(notifications.scheduled.last.where(today), hasLength(1));
+        await store.enableHealthWeightImport();
+        expect(notifications.scheduled.last.where(today), isEmpty);
+      }),
+    );
+
+    test(
+      'Ausschalten während der Systemprüfung bleibt wirksam',
+      () => withClock(Clock.fixed(_wednesday), () async {
+        final cache = LocalCache(InMemoryKeyValueStore(), 'user-a');
+        final notifications = _Notifications();
+        final store = _store(cache, notifications);
+        await store.setNotificationsEnabled(true);
+        await store.setWeighInReminderEnabled(true);
+        notifications.holdInit = Completer<void>();
+        final refresh = store.refreshNotificationPermission();
+        await store.setWeighInReminderEnabled(false);
+        notifications.holdInit!.complete();
+        await refresh;
+
+        expect(store.weighInReminderState, ReminderState.off);
+        expect(await cache.readWeighInReminderEnabled(), isFalse);
+        expect(notifications.scheduled.last, isNotEmpty);
+        expect(notifications.scheduled.last.where(_weighIn), isEmpty);
       }),
     );
 

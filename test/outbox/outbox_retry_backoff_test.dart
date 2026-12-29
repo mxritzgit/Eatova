@@ -105,7 +105,7 @@ void main() {
     }, initialTime: DateTime(2026, 9, 20, 12));
   });
 
-  test('nach einem Erfolg beginnt die Leiter wieder bei 30 s', () {
+  test('nach einem erfolgreichen Resume beginnt die Leiter wieder bei 30 s', () {
     fakeAsync((async) {
       final s = _bootOnline(async);
       s.server.offline = true;
@@ -114,7 +114,8 @@ void main() {
       async.elapse(const Duration(seconds: 30)); // fails -> stage 60 s
       async.flushMicrotasks();
       s.server.offline = false;
-      async.elapse(const Duration(seconds: 60)); // replayed at t = 90
+      // Resume at t = 30, well before the old timer would run at t = 90.
+      s.store.flushPendingWrites();
       async.flushMicrotasks();
       expect(s.store.pendingOutbox, isEmpty, reason: 'Vorbedingung');
 

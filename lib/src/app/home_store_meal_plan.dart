@@ -13,12 +13,6 @@ mixin _HomeStoreMealPlanPart
     return result;
   }
 
-  void _ensureMealPlanActive() {
-    if (_disposed || _trainingSessionEnded || (_cache?.isClosed ?? false)) {
-      throw StateError('Account session ended');
-    }
-  }
-
   /// Open plans the limit counts: not removed, not eaten, in the 35-day window.
   int _openPlannedMealCount() {
     final activeSince = localDayKey(
@@ -34,12 +28,20 @@ mixin _HomeStoreMealPlanPart
   Future<SyncDelivery> savePlannedMeal(PlannedMeal plan) =>
       savePlannedMeals([plan]);
 
+  /// An editor can outlive a refresh that removed its original row.
+  Future<SyncDelivery> editPlannedMeal(PlannedMeal plan) =>
+      _savePlannedMeals([plan], requireExisting: true);
+
   /// Saves [plans] in one local commit, all or none, e.g. one recipe cooked
   /// ahead for several days. The open-plan limit counts every new plan.
-  Future<SyncDelivery> savePlannedMeals(
-    List<PlannedMeal> plans,
-  ) => _serializeMealPlan(() async {
-    _ensureMealPlanActive();
+  Future<SyncDelivery> savePlannedMeals(List<PlannedMeal> plans) =>
+      _savePlannedMeals(plans, requireExisting: false);
+
+  Future<SyncDelivery> _savePlannedMeals(
+    List<PlannedMeal> plans, {
+    required bool requireExisting,
+  }) => _serializeMealPlan(() async {
+    _ensureMutationActive();
     final validated = [
       for (final plan in plans) PlannedMeal.fromJson(plan.toJson()),
     ];
@@ -53,20 +55,33 @@ mixin _HomeStoreMealPlanPart
       if (plan.isEaten || existing?.isEaten == true) {
         throw const MealPlanAlreadyEaten();
       }
+      // Like a conversion receipt, a server removal is final.
+      if (existing?.removed == true || (requireExisting && existing == null)) {
+        throw StateError('Meal no longer planned');
+      }
       if (existing == null) added++;
     }
     if (added > 0 && _openPlannedMealCount() + added > kMaxOpenPlannedMeals) {
       throw const MealPlanLimitReached();
     }
-    return _commitSyncIntents(
+    final delivery = await _commitSyncIntents(
       [for (final plan in validated) SyncOp.mealPlanUpsert(plan)],
       notifyQueued: false,
       publish: () => validated.forEach(_putPlannedMeal),
     );
+    if (delivery == SyncDelivery.delivered && requireExisting) {
+      final edited = validated.single;
+      final current = _plannedMeals.where((p) => p.id == edited.id).firstOrNull;
+      if (current?.isEaten == true) throw const MealPlanAlreadyEaten();
+      if (!edited.removed && (current == null || current.removed)) {
+        throw StateError('Meal no longer planned');
+      }
+    }
+    return delivery;
   });
 
   Future<SyncDelivery> removePlannedMeal(PlannedMeal plan) =>
-      savePlannedMeal(plan.copyWith(removed: true));
+      editPlannedMeal(plan.copyWith(removed: true));
 
   /// Adds [plans] as new entries in one local commit, all or none: the week
   /// suggestion's "Übernehmen". A plan for a day and slot that holds an
@@ -76,17 +91,16 @@ mixin _HomeStoreMealPlanPart
   Future<({SyncDelivery delivery, int added})> addPlannedMeals(
     List<PlannedMeal> plans,
   ) => _serializeMealPlan(() async {
-    _ensureMealPlanActive();
+    _ensureMutationActive();
     final taken = {
       for (final p in _plannedMeals)
         if (!p.removed) (p.day, p.slot),
     };
     final fresh = <PlannedMeal>[];
+    final ids = {for (final p in _plannedMeals) p.id};
     for (final plan in plans) {
       final validated = PlannedMeal.fromJson(plan.toJson());
-      if (validated.isEaten ||
-          validated.removed ||
-          _plannedMeals.any((p) => p.id == validated.id)) {
+      if (validated.isEaten || validated.removed || !ids.add(validated.id)) {
         throw ArgumentError.value(plan.id, 'plans', 'Not a new plan');
       }
       if (taken.add((validated.day, validated.slot))) fresh.add(validated);
@@ -107,7 +121,7 @@ mixin _HomeStoreMealPlanPart
   /// once committed: the receipt shows no delivery feedback, and waiting for
   /// one tick's delivery would hold back the next one.
   Future<SyncDelivery> setShoppingChecked(ShoppingCheck check) async {
-    _ensureMealPlanActive();
+    _ensureMutationActive();
     final validated = ShoppingCheck.fromJson(check.toJson());
     return _commitSyncIntents(
       [SyncOp.shoppingCheck(validated)],
@@ -130,7 +144,7 @@ mixin _HomeStoreMealPlanPart
   /// diary time, so the plan names the day the entry is on.
   Future<SyncDelivery> eatPlannedMeal(String id, {DateTime? day}) =>
       _serializeMealPlan(() async {
-        _ensureMealPlanActive();
+        _ensureMutationActive();
         final plan = _plannedMeals.where((p) => p.id == id).firstOrNull;
         if (plan == null || plan.removed) {
           throw StateError('Meal no longer planned');
@@ -166,17 +180,20 @@ mixin _HomeStoreMealPlanPart
                 lifetimeStats = lifetimeStats.recordTrackedDay(loggedAt);
               }
             }
-            dailyConsumedKcal = consumedKcalForFoodDate(now);
-            macroProgress = macroProgressForFoodDate(now);
+            _refreshTodayMealTotals();
             _invalidateTrendWindow();
           },
         );
+        if (delivery == SyncDelivery.delivered &&
+            !loggedMeals.any((meal) => meal.id == id)) {
+          throw StateError('Meal no longer planned');
+        }
         if (trackDay) unawaited(_rescheduleStreakReminder());
         return delivery;
       });
 
   Future<void> retryMealPlans() async {
-    _ensureMealPlanActive();
+    _ensureMutationActive();
     await _replayOutbox();
     await _loadMealPlans();
   }
@@ -192,7 +209,7 @@ mixin _HomeStoreMealPlanPart
     _mutate(() => mealPlansLoading = true);
     try {
       final data = await s.mealPlans.load();
-      _ensureMealPlanActive();
+      _ensureMutationActive();
       _mutate(() {
         if (version == _mealPlansVersion) {
           _plannedMeals = List.unmodifiable(data.plans);

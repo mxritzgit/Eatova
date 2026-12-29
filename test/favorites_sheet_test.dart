@@ -5,9 +5,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/favorite_meal.dart';
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
+import 'package:eatova/src/models/meal_component.dart';
 import 'package:eatova/src/widgets/kcal/favorites_sheet.dart';
 
 import 'support/harness.dart';
@@ -340,18 +342,22 @@ void main() {
       'Bearbeiten speichert Name und Werte, ohne einzutragen; Rückgängig '
       'stellt sie zurück', (tester) async {
     _telefon(tester);
-    // A scan: macros per portion only, no label values per 100 g.
+    // Rounding the scan's density to 114 would turn 400 kcal into 399.
     const scan = MealAnalysisResult(
       mealName: 'Bowl',
       caloriesKcal: 400,
-      estimatedGrams: 200,
-      kcalPer100G: 200,
+      estimatedGrams: 350,
+      kcalPer100G: 400 * 100 / 350,
       protein: '30 g',
       carbs: '40 g',
       fat: '12 g',
       confidence: 'high',
       portionNotes: '',
       sourceLabel: 'photoAi',
+      items: [
+        MealComponent(name: 'Lachs', grams: 150, caloriesKcal: 250),
+        MealComponent(name: 'Reis', grams: 200, caloriesKcal: 150),
+      ],
     );
     final gespeichert = <(String, MealAnalysisResult)>[];
     final geloggt = <MealAnalysisResult>[];
@@ -364,6 +370,7 @@ void main() {
       },
       onUnpin: (_) {},
       onEdit: (id, result) {
+        if (result.mealName == 'Curry') throw const FavoriteMealConflict();
         gespeichert.add((id, result));
         return id == 'name:bowl' ? 'name:lachs-bowl' : 'name:bowl';
       },
@@ -376,12 +383,29 @@ void main() {
     await tester.ensureVisible(bearbeiten);
     await tester.tap(bearbeiten);
     await tester.pumpAndSettle();
+    final speichern = find.byKey(const ValueKey('manual-meal-save'));
+    await tester.enterText(
+      find.byKey(const ValueKey('manual-meal-name')),
+      'Curry',
+    );
+    await tester.pump();
+    await tester.ensureVisible(speichern);
+    await tester.tap(speichern);
+    await tester.pumpAndSettle();
+    expect(gespeichert, isEmpty);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('manual-meal-sheet')),
+        matching: find.text(deL10n.foodFavoriteConflict),
+      ),
+      findsOneWidget,
+    );
     await tester.enterText(
       find.byKey(const ValueKey('manual-meal-name')),
       'Lachs-Bowl',
     );
     await tester.pump();
-    final speichern = find.byKey(const ValueKey('manual-meal-save'));
+    expect(find.text(deL10n.foodFavoriteConflict), findsNothing);
     await tester.ensureVisible(speichern);
     await tester.tap(speichern);
     await tester.pumpAndSettle();
@@ -392,6 +416,8 @@ void main() {
     expect(result.mealName, 'Lachs-Bowl');
     expect(result.caloriesKcal, 400);
     expect(result.protein, '30 g', reason: 'Makros der Portion bleiben');
+    expect(result.items, scan.items);
+    expect(result.sourceLabel, scan.sourceLabel);
     expect(_textInZeile(0, 'Lachs-Bowl'), findsOneWidget);
 
     await tester.tap(find.text('Rückgängig'));

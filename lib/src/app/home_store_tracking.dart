@@ -250,14 +250,18 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
     });
     final state = await health.requestAuthorization();
     if (_disposed || generation != _healthGeneration) return;
-    _mutate(() => healthAuthState = state);
+    _mutate(() {
+      healthAuthState = state;
+      if (state == HealthAuthState.granted || state == HealthAuthState.unverified) {
+        _invalidateDailyActivityBackfill();
+      }
+    });
     if (state == HealthAuthState.granted) {
       if (health is HealthConnectAccess) {
         _healthConnectedByUser = true;
         await _persistHealthConnectOptIn();
         if (_disposed || generation != _healthGeneration) return;
       }
-      _dailyActivityBackfillAttempted.clear();
       healthSyncing = false;
       await refreshHealthSteps();
     } else {
@@ -268,6 +272,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
           healthLastFetch = null;
         }
       });
+      if (state == HealthAuthState.unverified) _retryDeferredDailyActivity();
     }
   }
 
@@ -290,6 +295,9 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
   /// energy-check part implements it.
   void _retryDeferredDailyActivity();
 
+  /// History reads before a new grant do not prove a day has no steps.
+  void _invalidateDailyActivityBackfill();
+
   Future<void> _refreshHealthSteps({required bool allowDayCatchUp}) async {
     if (_disposed || _healthSessionEnded || healthSyncing) return;
     if (!_healthAccessAllowed) return;
@@ -299,8 +307,25 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
     if (_disposed || generation != _healthGeneration) return;
     final snapshot = await health.readSnapshot();
     if (_disposed || generation != _healthGeneration) return;
+    // Both results verify the grant, even before today's first step. A grant
+    // first seen after visiting Health Connect settings belongs to the account
+    // that initiated the connection: the service never probes before opt-in.
+    final granted = health.authState == HealthAuthState.granted ||
+        health.authState == HealthAuthState.noData;
+    final grantedInSettings =
+        health is HealthConnectAccess && !_healthConnectedByUser && granted;
+    // HealthKit hides read permission. The first verified snapshot reopens
+    // days that returned no history while the connection was unverified.
+    final accessRestored =
+        granted &&
+        (healthAuthState == HealthAuthState.denied ||
+            healthAuthState == HealthAuthState.unverified);
     _mutate(() {
       healthSyncing = false;
+      if (grantedInSettings || accessRestored) {
+        _invalidateDailyActivityBackfill();
+      }
+      if (grantedInSettings) _healthConnectedByUser = true;
       // B3: the service re-verifies the permission on every refresh and can
       // fall back from granted to unverified/denied, so adopt its state in
       // BOTH branches instead of only upgrading on success.
@@ -319,13 +344,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
       // iOS retains its last measured value when read access is unverified.
     });
     if (_disposed || generation != _healthGeneration) return;
-    // Health Connect reads only after this account's own opt-in, so a grant
-    // first seen here (allowed in the Health Connect settings after a denied
-    // prompt) is that opt-in: keep it for the next cold start.
-    if (health is HealthConnectAccess &&
-        healthAuthState == HealthAuthState.granted &&
-        !_healthConnectedByUser) {
-      _healthConnectedByUser = true;
+    if (grantedInSettings) {
       await _persistHealthConnectOptIn();
       if (_disposed || generation != _healthGeneration) return;
     }
@@ -692,13 +711,18 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
     _weightImportRunning = true;
     try {
       final now = clock.now();
+      final from = _weightImportFrom(now);
       final samples = await (service as HealthWeightSource).readWeightSamples(
-        _weightImportFrom(now),
+        from,
         now,
       );
       if (_disposed || generation != _healthGeneration || samples == null) {
         return;
       }
+      // Deduplicate against the published log, including a manual weigh-in
+      // still being saved when the scale answered.
+      await _settledLocalMutations();
+      if (_disposed || generation != _healthGeneration) return;
       final fresh = _newHealthWeights(samples);
       if (_weightImport == _WeightImport.undecided) {
         if (fresh.length != _weightImportOffer) {
@@ -717,7 +741,11 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
       if (_disposed || generation != _healthGeneration) return;
       final newest = samples.isEmpty ? null : samples.last.measuredAt;
       final since = _weightImportSince;
-      if (newest != null && (since == null || newest.isAfter(since))) {
+      if (fresh.length > batch.length) {
+        // The newest batch landed first. Keep older, unprocessed samples
+        // inside the next read even after a break longer than 30 days.
+        _weightImportSince = from;
+      } else if (newest != null && (since == null || newest.isAfter(since))) {
         _weightImportSince = newest;
       }
       final keep = now
@@ -823,7 +851,6 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
   /// whether a notice about this commit already shows (the changed daily
   /// goal, or the once-per-session "syncs later" hint it raised).
   Future<bool> _importHealthWeights(List<WeightSample> samples) async {
-    await _settledLocalMutations();
     final now = clock.now();
     final ops = <SyncOp>[];
     final entries = <WeightLogEntry>[];
@@ -839,6 +866,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
     WeightLog withImports(WeightLog log) =>
         entries.fold(log, (next, entry) => next.addEntry(entry));
     final before = profile;
+    final previousLog = weightLog;
     final reanchored = _reanchoredProfile(before, withImports(weightLog));
     final syncHintShown = _syncHintShown;
     await _commitSyncIntents(
@@ -851,6 +879,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
         if (reanchored != null) profile = reanchored;
       },
     );
+    _refreshWeightReminders(previousLog, before);
     final raisedSyncHint = _syncHintShown && !syncHintShown;
     if (reanchored == null ||
         raisedSyncHint ||
@@ -863,6 +892,21 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
   }
 
   // --- Body data (profile) --------------------------------------------------
+
+  bool _weighedToday(WeightLog log, DateTime today) => log.entries.any(
+    (entry) => startOfDay(entry.timestamp.toLocal()) == today,
+  );
+
+  /// A committed weigh-in can change both today's morning reminder and the
+  /// evening reminder's calorie threshold. Edits and undo work both ways.
+  void _refreshWeightReminders(WeightLog previousLog, UserProfile previous) {
+    final today = startOfDay(clock.now());
+    if (_weighedToday(previousLog, today) != _weighedToday(weightLog, today)) {
+      unawaited(_rescheduleGuarded('reminders after a weigh-in'));
+    } else {
+      _rescheduleForGoalChange(previous.dailyKcalGoal);
+    }
+  }
 
   /// Manual weigh-in: logs locally, syncs, and writes back to HealthKit.
   /// [at] dates it (the sheet's time row); null is now, and a moment in the
@@ -887,6 +931,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
     final op = SyncOp.weightInsert(id: uuidV4(), weightKg: kg, recordedAt: ts);
     final entry = WeightLogEntry(timestamp: ts, weightKg: kg, id: op.entityId);
     final before = profile;
+    final previousLog = weightLog;
     final reanchored = _reanchoredProfile(before, weightLog.addEntry(entry));
     final syncHintShown = _syncHintShown;
     // One local commit: the weigh-in and the profile it moves never diverge.
@@ -899,10 +944,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
       },
     );
     HapticFeedback.lightImpact();
-    // Today's weigh-in reminder has nothing left to ask.
-    if (startOfDay(ts) == startOfDay(now)) {
-      unawaited(_rescheduleGuarded('reminders after a weigh-in'));
-    }
+    _refreshWeightReminders(previousLog, before);
     // Only into this account's own health store, never another person's.
     if (_healthAccessAllowed) unawaited(health.writeWeight(kg, ts));
     // The once-per-session "saved here, syncs later" hint this commit may just
@@ -1012,6 +1054,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
     bool announce = false,
   }) async {
     final before = profile;
+    final previousLog = weightLog;
     final reanchored = _reanchoredProfile(before, apply(weightLog));
     final syncHintShown = _syncHintShown;
     await _commitSyncIntents(
@@ -1021,6 +1064,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
         if (reanchored != null) profile = reanchored;
       },
     );
+    _refreshWeightReminders(previousLog, before);
     final raisedSyncHint = _syncHintShown && !syncHintShown;
     if (announce && reanchored != null && !raisedSyncHint) {
       _announceReanchor(before, reanchored);
@@ -1140,6 +1184,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
       [SyncOp.profileUpsert(next)],
       publish: () => profile = next,
     );
+    _rescheduleForGoalChange(before.dailyKcalGoal);
     if (!_disposed) {
       _emitSnack(
         _l10n.targetReachedHoldSnack,
@@ -1161,6 +1206,7 @@ mixin _HomeStoreTrackingPart on _HomeStoreBase, _HomeStoreSyncPart {
       publish: () => profile = reanchored,
       notifyQueued: false,
     );
+    _rescheduleForGoalChange(before.dailyKcalGoal);
     _announceReanchor(before, reanchored);
   }
 

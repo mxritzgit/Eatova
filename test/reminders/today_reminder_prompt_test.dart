@@ -161,6 +161,40 @@ void main() {
       expect(picked, const <ReminderTime>[ReminderTime(19, 0)]);
     });
 
+    testWidgets('entfernte Karte verwirft die späte Uhrzeit', (tester) async {
+      pinPhoneViewport(tester);
+      final visible = ValueNotifier(true);
+      final picked = <ReminderTime>[];
+      await pumpLocalized(
+        tester,
+        ValueListenableBuilder<bool>(
+          valueListenable: visible,
+          builder: (_, show, card) => show ? card! : const SizedBox.shrink(),
+          child: TodayReminderPromptCard(
+            time: ReminderTime.standard,
+            onAccept: () async {},
+            onDismiss: () async {},
+            onChangeTime: picked.add,
+          ),
+        ),
+        scrollable: true,
+        settle: true,
+      );
+      await _tap(
+        tester,
+        find.byKey(const ValueKey('today-reminder-prompt-time')),
+      );
+      visible.value = false;
+      await tester.pumpAndSettle();
+      expect(find.byKey(_card, skipOffstage: false), findsNothing);
+      Navigator.of(tester.element(find.byType(TimePickerDialog))).pop(
+        const TimeOfDay(hour: 19, minute: 0),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(picked, isEmpty);
+    });
+
     renderMatrix(
       'passt bei 320 px und doppelter Schrift',
       (tester, c) async {

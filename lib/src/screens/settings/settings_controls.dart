@@ -247,9 +247,6 @@ class _SettingsNumberRowState extends State<SettingsNumberRow> {
 class SettingsGlyphTile extends StatelessWidget {
   const SettingsGlyphTile({super.key, required this.child, this.tone});
 
-  /// Edge length; the settings rows' badge.
-  static const double size = 40;
-
   final Widget child;
   final Color? tone;
 

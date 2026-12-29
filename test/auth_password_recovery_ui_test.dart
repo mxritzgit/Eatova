@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eatova/src/auth/auth_repository.dart';
@@ -18,6 +19,7 @@ import 'support/harness.dart';
 class _RecoverySpy implements PasswordRecovery {
   _RecoverySpy(this.onUpdate);
   final void Function(String) onUpdate;
+  Completer<void>? releaseUpdate;
   int closes = 0;
   @override
   bool isActive = true;
@@ -25,6 +27,7 @@ class _RecoverySpy implements PasswordRecovery {
   Future<void> updatePassword(String password) async {
     if (!isActive) throw StateError('Closed recovery');
     onUpdate(password);
+    await releaseUpdate?.future;
     await close();
   }
 
@@ -145,6 +148,10 @@ void main() {
       safeArea: false,
       settle: true,
     );
+    final reveal = find.byKey(const ValueKey('auth-toggle-password'));
+    await tester.ensureVisible(reveal);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
     await _openRecovery(tester);
     await tester.pumpAndSettle();
     // The address typed on the login reached the code page and the verify.
@@ -156,7 +163,23 @@ void main() {
       find.byKey(const ValueKey('code-password-field')),
       'new-synthetic-password',
     );
+    final update = Completer<void>();
+    repo.recovery.releaseUpdate = update;
     await tester.tap(find.byKey(const ValueKey('code-primary')));
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const ValueKey('code-password-field')), findsOneWidget);
+    final cover = showDialog<void>(
+      context: tester.element(find.byKey(const ValueKey('auth-code-screen'))),
+      builder: (_) => const AlertDialog(title: Text('overlay')),
+    );
+    await tester.pump();
+    update.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('overlay'), findsOneWidget);
+    Navigator.of(tester.element(find.text('overlay'))).pop();
+    await cover;
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('screen-auth')), findsOneWidget);
     expect(find.text(deL10n.authCodePasswordUpdated), findsOneWidget);
@@ -165,8 +188,10 @@ void main() {
     expect(repo.currentUser, isNull);
     expect(homeBuilds, 0);
     expect(purges, 0);
+    final password = find.byKey(const ValueKey('auth-password-field'));
+    expect(tester.widget<TextField>(password).obscureText, isTrue);
     await tester.enterText(
-      find.byKey(const ValueKey('auth-password-field')),
+      password,
       'new-synthetic-password',
     );
     await tester.tap(find.byKey(const ValueKey('auth-submit')));
@@ -278,12 +303,29 @@ void main() {
   testWidgets('Signup-Flow: startet direkt beim Code und prueft ihn',
       (tester) async {
     final repo = InMemoryAuthRepository();
+    addTearDown(repo.dispose);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      return switch (call.method) {
+        'Clipboard.hasStrings' => {'value': true},
+        'Clipboard.getData' => {'text': '1357 9246'},
+        _ => null,
+      };
+    });
     await _pumpCode(tester, repo, flow: AuthCodeFlow.signup);
 
     expect(find.byKey(const ValueKey('code-field')), findsOneWidget,
         reason: 'die Adresse steht fest — kein E-Mail-Schritt');
 
-    await tester.enterText(find.byKey(const ValueKey('code-field')), '13579246');
+    final field = find.byKey(const ValueKey('code-field'));
+    final labels = MaterialLocalizations.of(tester.element(field));
+    await tester.longPress(field);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(labels.pasteButtonLabel));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('code-primary')));
     await tester.pumpAndSettle();
 

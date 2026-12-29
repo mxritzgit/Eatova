@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -289,6 +290,12 @@ class _InlineJson implements YAJsonIsolate {
 class _LostCoach extends CoachChatService {
   _LostCoach(SupabaseClient client) : super(client, 'user-1');
 
+  int quotaReads = 0;
+  final remembered = <ChatQuotaSnapshot>[];
+
+  @override
+  void rememberQuota(ChatQuotaSnapshot quota) => remembered.add(quota);
+
   @override
   Future<List<ChatSession>> loadSessions() async =>
       <ChatSession>[_session('a'), _session('b')];
@@ -303,8 +310,10 @@ class _LostCoach extends CoachChatService {
   }) async => const <ChatMessage>[];
 
   @override
-  Future<ChatQuotaSnapshot> loadQuotaToday() async =>
-      const ChatQuotaSnapshot(used: 1, remaining: 4, dailyLimit: 5);
+  Future<ChatQuotaSnapshot> loadQuotaToday() async {
+    quotaReads++;
+    return const ChatQuotaSnapshot(used: 1, remaining: 4, dailyLimit: 5);
+  }
 }
 
 /// A controller on [svc] with the bootstrap done (session `a` open).
@@ -401,8 +410,11 @@ void main() {
       expect(coach.historyUnavailable, isFalse);
     });
 
-    test('the bootstrap history error keeps the list for a retry', () async {
-      final svc = _Coach()..historyFailure = _offline;
+    test('a bootstrap history failure keeps the list and the quota on retry',
+        () async {
+      final svc = _Coach()
+        ..historyFailure = _offline
+        ..quota = const ChatQuotaSnapshot(used: 5, remaining: 0, dailyLimit: 5);
       final coach = CoachChatController(service: svc);
       addTearDown(coach.dispose);
       await coach.bootstrap();
@@ -416,6 +428,9 @@ void main() {
       expect(coach.activeSessionId, 'a');
       expect(coach.historyUnavailable, isFalse);
       expect(coach.error, isNull);
+      expect(coach.quotaExhausted, isTrue);
+      await coach.send('Noch eine Frage');
+      expect(svc.sends, isEmpty, reason: 'the loaded limit still applies');
     });
 
     test('loads and switches tell the screen to show or drop the view',
@@ -577,6 +592,36 @@ void main() {
       expect(coach.messages.map((m) => m.content), ['Frage']);
     });
 
+    test('a failure before history reload keeps one retryable question',
+        () async {
+      for (final stored in [false, true]) {
+        final svc = _Coach();
+        final coach = await _ready(
+          svc,
+          inputs: () => const CoachRequestInputs(recipeTargetLine: 'Target'),
+        );
+        final sent = coach.send('/recipe Bowl');
+        await coach.switchToSession('b');
+        svc.holdHistory = true;
+        final loading = coach.switchToSession('a');
+        svc.recipes.single.completeError(const CoachChatException('Offline'));
+        await sent;
+        svc.pendingHistory.single.load.complete([
+          _message('older', 'Older answer'),
+          if (stored) _message('server', 'Bowl\nTarget', role: ChatRole.user),
+        ]);
+        await loading;
+
+        expect(coach.messages.map((m) => m.content), [
+          'Older answer',
+          stored ? 'Bowl\nTarget' : '/recipe Bowl',
+        ]);
+        expect(coach.failedSend?.messageId, coach.messages.last.id);
+        expect(coach.withdrawFailedSend()?.text, '/recipe Bowl');
+        expect(coach.messages.single.id, 'older');
+      }
+    });
+
     test('an account switch fences answer, quota and error out', () async {
       final svc = _Coach();
       final hooks = _Hooks();
@@ -586,8 +631,12 @@ void main() {
       final loadsBefore = svc.quotaLoads;
       coach.updateService(_Coach());
       expect(coach.accountRevision, 1);
+      // Reusing a service object must not revive an old request.
+      coach.updateService(svc);
       hooks.calls.clear();
 
+      svc.sends.single.partial!('Late text');
+      expect(coach.preview.value, isEmpty);
       svc.sends.single.answer('Antwort des alten Kontos', remaining: 0, limit: 5);
       await pumpEventQueue();
       expect(
@@ -600,6 +649,45 @@ void main() {
       expect(coach.sending, isFalse);
       expect(svc.quotaLoads, loadsBefore);
       expect(hooks.calls, isEmpty);
+    });
+
+    test('a reply across UTC midnight keeps the answer and refreshes the count',
+        () async {
+      for (final question in ['Chat', '/recipe Bowl', '/plan Gym', '/log Run']) {
+        var now = DateTime.utc(2026, 10, 25, 23, 59, 59);
+        await withClock(Clock(() => now), () async {
+          final client = SupabaseClient(
+            'https://example.supabase.co',
+            'test-anon-key',
+            authOptions: const AuthClientOptions(autoRefreshToken: false),
+            isolate: _InlineJson(),
+            httpClient: MockClient((req) async {
+              now = now.add(const Duration(seconds: 2));
+              return _LostConnection._json(req, {
+                'reply': 'Answer',
+                // A buffered refusal is valid for every proposal type.
+                'refusal': question.startsWith('/'),
+                'remaining': 0,
+                'daily_limit': 2,
+              });
+            }),
+          );
+          addTearDown(client.dispose);
+          final svc = _LostCoach(client)..serverDailyLimit = 5;
+          final coach = CoachChatController(service: svc);
+          addTearDown(coach.dispose);
+          await coach.bootstrap();
+          await coach.send(question);
+          await pumpEventQueue();
+
+          expect(coach.messages.last.content, 'Answer', reason: question);
+          expect(svc.quotaReads, 2, reason: question);
+          expect(svc.serverDailyLimit, 5, reason: question);
+          expect(svc.remembered, isEmpty, reason: question);
+          expect(coach.quota?.remaining, 4, reason: question);
+          expect(coach.canInteract, isTrue, reason: question);
+        });
+      }
     });
 
     test('an answer without a count asks the server for the quota', () async {

@@ -429,7 +429,7 @@ void main() {
         description: 'Meine Suppe',
       );
       expect(
-        own.toMealResult(deL10n).resolvedPortionNotes(enL10n),
+        own.toMealResultForServings(1, deL10n).resolvedPortionNotes(enL10n),
         '1 Teller · Meine Suppe Self-added. Values are based on what you '
         'entered.',
       );

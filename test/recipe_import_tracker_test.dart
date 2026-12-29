@@ -339,6 +339,44 @@ void main() {
     },
   );
 
+  testWidgets('a reminder interrupts logging without losing the saved basis', (
+    tester,
+  ) async {
+    final saved = Completer<void>();
+    await open(
+      tester,
+      save: (recipe) async {
+        await saved.future;
+        return RecipeSaveResult.detached(recipe, SyncDelivery.delivered);
+      },
+    );
+    await tap(tester, 'recipe-add-button');
+    await tap(tester, 'recipe-nutrition-basis-confirm');
+    final sheet = find.byType(BottomSheet);
+    // A pull on Material's own handle bypasses the pop guard.
+    await tester.dragFrom(
+      tester.getTopLeft(sheet) + Offset(tester.getSize(sheet).width / 2, 14),
+      const Offset(0, 620),
+    );
+    await tester.pumpAndSettle();
+    expect(sheet, findsOneWidget);
+    final reminder = showModalBottomSheet<double>(
+      context: tester.element(sheet),
+      builder: (_) => const Text('Weigh in'),
+    );
+    await tester.pumpAndSettle();
+    saved.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('recipe-meal-picker-sheet')), findsNothing);
+    expect(find.text('Weigh in'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Weigh in'))).pop(72.5);
+    await tester.pumpAndSettle();
+    expect(await reminder, 72.5);
+    expect(sheet, findsNothing);
+    await tap(tester, 'recipe-add-button');
+    expect(find.byKey(const ValueKey('recipe-meal-picker-sheet')), findsOneWidget);
+  });
+
   for (final locale in [const Locale('de'), const Locale('en')]) {
     testWidgets(
       'basis review remains actionable with large ${locale.languageCode} text',

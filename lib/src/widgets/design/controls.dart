@@ -965,14 +965,8 @@ class FilterChipPill extends StatelessWidget {
     // the node would read "name, label" twice over.
     // A null [onTap] is a disabled chip (e.g. while a sheet saves): said so
     // and dimmed, not a live-looking button that does nothing.
-    final chip = Semantics(
-      button: true,
+    final chip = PressScale(
       enabled: onTap != null,
-      selected: selected,
-      label: semanticLabel,
-      excludeSemantics: semanticLabel != null,
-      child: PressScale(
-        enabled: onTap != null,
       child: Material(
         color: selected ? t.selectedFill : t.surf,
         borderRadius: BorderRadius.circular(rPill),
@@ -982,7 +976,7 @@ class FilterChipPill extends StatelessWidget {
           child: Container(
             // 44 px including the padding (the tap-target floor); the Row
             // centres its content.
-            constraints: BoxConstraints(minHeight: small ? 0 : 44),
+            constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(rPill),
               // The selected chip keeps a ring in its own fill colour instead
@@ -1038,9 +1032,17 @@ class FilterChipPill extends StatelessWidget {
           ),
         ),
       ),
-      ),
     );
-    return onTap == null ? Opacity(opacity: 0.45, child: chip) : chip;
+    return Semantics(
+      container: true,
+      button: true,
+      enabled: onTap != null,
+      selected: selected,
+      label: semanticLabel,
+      excludeSemantics: semanticLabel != null,
+      onTap: semanticLabel == null ? null : onTap,
+      child: onTap == null ? Opacity(opacity: 0.45, child: chip) : chip,
+    );
   }
 }
 
@@ -1557,19 +1559,36 @@ class _AppNavBarState extends State<AppNavBar>
                     ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Row(
-                        children: List<Widget>.generate(items.length, (i) {
-                          return Expanded(
-                            child: _NavItem(
-                              item: items[i],
-                              index: i,
-                              anchors: _anchors,
-                              active: i == widget.index,
-                              motion: motion,
-                              onTap: () => _select(i),
+                      child: LayoutBuilder(
+                        builder: (context, box) {
+                          // Fit the longest tab in its selected weight. One
+                          // scale for all labels keeps them steady on switch.
+                          final scaler = AppType.wholeWordScaler(
+                            context,
+                            text: items.map((item) => item.label).join(' '),
+                            style: AppType.ui(11, weight: FontWeight.w800),
+                            scaler: MediaQuery.textScalerOf(context),
+                            maxWidth: box.maxWidth / items.length - 4,
+                            minScaleFactor: 1,
+                          );
+                          return MediaQuery.withClampedTextScaling(
+                            maxScaleFactor: scaler.scale(11) / 11,
+                            child: Row(
+                              children: List<Widget>.generate(items.length, (i) {
+                                return Expanded(
+                                  child: _NavItem(
+                                    item: items[i],
+                                    index: i,
+                                    anchors: _anchors,
+                                    active: i == widget.index,
+                                    motion: motion,
+                                    onTap: () => _select(i),
+                                  ),
+                                );
+                              }),
                             ),
                           );
-                        }),
+                        },
                       ),
                     ),
                   ),

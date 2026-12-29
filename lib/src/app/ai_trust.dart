@@ -57,6 +57,7 @@ class AiTrustController extends ChangeNotifier {
   AiConsentRecord? _record;
   bool _loaded = false;
   bool _disposed = false;
+  bool _cacheReadPending = false;
 
   /// Bumped by every local decision, so a server read that started before it
   /// cannot overwrite it when it lands.
@@ -103,6 +104,9 @@ class AiTrustController extends ChangeNotifier {
     try {
       cached = await _cache.readAiConsent();
     } catch (e, st) {
+      // An unreadable withdrawal must not be superseded by an older
+      // server grant. Resume retries this account's cache first.
+      if (revision == _revision) _cacheReadPending = true;
       dev.log(
         'AI consent cache read failed',
         error: e,
@@ -116,7 +120,7 @@ class AiTrustController extends ChangeNotifier {
     notifyListeners();
     if (cached != null) _markReady();
     try {
-      await refresh();
+      if (!_cacheReadPending) await refresh();
     } finally {
       _markReady();
     }
@@ -131,9 +135,9 @@ class AiTrustController extends ChangeNotifier {
   Future<void> refresh() async {
     final log = _consentLog;
     if (log == null || _disposed) return;
-    final pending = _record;
-    if (pending != null && pending.pendingUpload) {
-      await _serialized(() => _uploadWithdrawal(pending));
+    if (_cacheReadPending) return retryPendingRevocations();
+    if (_record?.pendingUpload ?? false) {
+      await retryPendingRevocations();
       return;
     }
     final revision = _revision;
@@ -149,9 +153,35 @@ class AiTrustController extends ChangeNotifier {
     if (latest != null) await _writeCache(latest);
   }
 
+  /// Resume only retries a local withdrawal. Startup takes care of a cache
+  /// that has not opened yet; neither case needs another server read.
+  Future<void> retryPendingRevocations() async {
+    if (_disposed) return;
+    if (_cacheReadPending) {
+      final revision = _revision;
+      final AiConsentRecord? cached;
+      try {
+        cached = await _cache.readAiConsent();
+      } catch (_) {
+        return;
+      }
+      if (_disposed || !_cacheReadPending || revision != _revision) return;
+      _cacheReadPending = false;
+      _record = cached;
+      notifyListeners();
+      if (cached?.pendingUpload != true) return refresh();
+    }
+    final pending = _record;
+    if (_disposed || pending == null || !pending.pendingUpload) return;
+    await _serialized(() => _uploadWithdrawal(pending));
+  }
+
   /// Logs a grant (with the health data consent) for the current text.
   /// Throws when the server did not log it; nothing is granted then.
   Future<void> grant() {
+    if (_cacheReadPending) {
+      return Future<void>.error(StateError('Consent history unavailable'));
+    }
     // Both read at the tap, not when the queued write runs: a withdrawal
     // tapped after this grant is newer and must win.
     final revision = _revision;
@@ -178,6 +208,7 @@ class AiTrustController extends ChangeNotifier {
   /// [refresh] uploads it).
   Future<bool> withdraw() {
     _revision++;
+    _cacheReadPending = false;
     final local = AiConsentRecord.withdrawal(clock.now());
     _record = local;
     notifyListeners();

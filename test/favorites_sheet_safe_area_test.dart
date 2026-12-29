@@ -82,6 +82,7 @@ Future<void> _ladeFonts() async {
 Future<List<Object>> _oeffneSheet(
   WidgetTester tester, {
   double textScale = 1.0,
+  ValueChanged<MealAnalysisResult>? onRepin,
 }) async {
   final fehler = <Object>[];
   final prior = FlutterError.onError;
@@ -104,6 +105,7 @@ Future<List<Object>> _oeffneSheet(
             slot: MealSlot.dinner,
             onAdd: (_, __) => 'id-1',
             onUnpin: (_) {},
+            onRepin: onRepin,
           ),
           child: const Text('oeffnen'),
         ),
@@ -147,6 +149,44 @@ void _erwarteKopfUnterSafeArea(WidgetTester tester) {
 
 void main() {
   setUpAll(_ladeFonts);
+
+  testWidgets('Kleines Display: Suche und Rückgängig bleiben mit Tastatur '
+      'und Screenreader erreichbar', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(accessibleNavigation: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final restored = <MealAnalysisResult>[];
+    final errors = await _oeffneSheet(tester, textScale: 2, onRepin: restored.add);
+    final heart = find.byKey(const ValueKey('favorites-sheet-fav-0'));
+    await tester.ensureVisible(heart);
+    await tester.pumpAndSettle();
+    await tester.tap(heart);
+    await tester.pumpAndSettle();
+    expect(find.text('Favorit 29'), findsNothing);
+
+    final search = find.byKey(_suche);
+    await tester.ensureVisible(search);
+    await tester.tap(search);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.ensureVisible(search);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+    expect(search.hitTestable(), findsOneWidget);
+    final undo = find.byType(SnackBarAction);
+    expect(undo.hitTestable(), findsOneWidget);
+    expect(tester.getSize(undo).height, greaterThanOrEqualTo(44));
+    expect(tester.getRect(undo).bottom, lessThanOrEqualTo(568 - 240));
+    await tester.tap(undo);
+    await tester.pumpAndSettle();
+    expect(restored.single.mealName, 'Favorit 29');
+    expect(find.text('Favorit 29'), findsOneWidget);
+    expect(errors, isEmpty);
+  });
 
   testWidgets(
       'mit offener Tastatur bleibt der Kopf unter der Dynamic Island und '

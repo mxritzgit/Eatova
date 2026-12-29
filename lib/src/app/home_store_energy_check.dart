@@ -21,6 +21,14 @@ mixin _HomeStoreEnergyCheckPart
 
   /// The local day whose window [_backfillEnergyCheckWindow] last refreshed.
   DateTime? _energyCheckStepsDay;
+  int _energyCheckAccessRevision = 0;
+
+  @override
+  void _invalidateDailyActivityBackfill() {
+    _dailyActivityBackfillAttempted.clear();
+    _energyCheckStepsDay = null;
+    _energyCheckAccessRevision++;
+  }
 
   /// The boot asked for a window refresh, so a new day asks again.
   bool _energyCheckWindowRequested = false;
@@ -172,12 +180,13 @@ mixin _HomeStoreEnergyCheckPart
   Future<void> _backfillEnergyCheckWindow() async {
     _energyCheckWindowRequested = true;
     _energyCheckWindowRuns++;
+    final revision = _energyCheckAccessRevision;
     try {
       await _loadWeeklyResultSeen();
       final today = startOfDay(clock.now());
       var complete = true;
       for (var n = 1; n <= EnergyCheck.windowDays; n++) {
-        if (_disposed) return;
+        if (_disposed || revision != _energyCheckAccessRevision) return;
         if (!await _maybeBackfillDailyActivity(addDays(today, -n))) {
           complete = false;
         }
@@ -186,6 +195,7 @@ mixin _HomeStoreEnergyCheckPart
       // refresh reads it ([_retryDeferredDailyActivity]). After a rollover
       // meanwhile, the new day's own refresh marks its window.
       if (_disposed ||
+          revision != _energyCheckAccessRevision ||
           !complete ||
           daysBetween(clock.now(), today) != 0 ||
           energyCheckStepsReady) {
@@ -194,6 +204,8 @@ mixin _HomeStoreEnergyCheckPart
       _mutate(() => _energyCheckStepsDay = today);
     } finally {
       _energyCheckWindowRuns--;
+      // A new connection can finish while this pre-grant run is still busy.
+      if (revision != _energyCheckAccessRevision) _retryDeferredDailyActivity();
     }
   }
 
@@ -253,6 +265,7 @@ mixin _HomeStoreEnergyCheckPart
       [SyncOp.profileUpsert(next)],
       publish: () => profile = next,
     );
+    _rescheduleForGoalChange(before.dailyKcalGoal);
     // The once-per-session "saved here, syncs later" hint this commit may
     // just have raised outranks the confirmation (as for the re-anchor).
     final raisedSyncHint = _syncHintShown && !syncHintShown;

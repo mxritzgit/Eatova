@@ -131,6 +131,15 @@ String _mealAnalysisExceptionMessage(
   };
 }
 
+// Retrying reuses the same bytes. These errors need a different image.
+bool _requiresAnotherPhoto(Object error) => switch (error) {
+  MealImageTooLarge() => true,
+  MealAnalysisServerError(
+    code: 'missing_image' || 'invalid_image_base64' || 'image_too_small',
+  ) => true,
+  _ => false,
+};
+
 /// `HH:mm` in local time, without intl or a context: the default of
 /// [mealAnalysisErrorMessage] for context-free callers. Widgets pass
 /// [formatMealTime].
@@ -139,6 +148,20 @@ String mealAnalysisClockLabel(DateTime at) {
   final hh = local.hour.toString().padLeft(2, '0');
   final mm = local.minute.toString().padLeft(2, '0');
   return '$hh:$mm';
+}
+
+/// The same diary guard on first add and on changes to an existing row.
+/// Measured zeroes (water, tiny portions) are valid, unknown energy is not.
+bool checkMealCalories(BuildContext context, MealAnalysisResult result) {
+  if (result.caloriesKcal > 0 || result.explicitZeroKcal) return true;
+  showAppSnack(
+    context,
+    context.l10n.foodMealWithoutCaloriesMessage,
+    icon: AppIcons.error,
+    tone: SnackTone.error,
+    duration: kSnackError,
+  );
+  return false;
 }
 
 /// One finished round of `showWeightAdjustmentSheet`, classified: the new
@@ -174,45 +197,11 @@ MealPortionAdjustment? mealPortionAdjustment(
 ) {
   if (adjustment == null || adjustment.isEmpty) return null;
   if (current.hasNoPortionWeight) return null;
-  final grams = _weightOnlyGrams(current, adjustment);
+  final grams = current.weightOnlyGrams(adjustment);
   if (grams != null) {
     return MealPortionAdjustment.weight(current.adjustedToGrams(grams));
   }
   return MealPortionAdjustment.items(current.adjustedToItems(adjustment));
-}
-
-/// The dialed weight when [adjusted] is nothing but the synthesized single
-/// component rescaled, else null.
-///
-/// The comparison is against exactly what the sheet computes for that component
-/// (`MealComponent.adjustedToGrams` on [MealAnalysisResult.asSingleComponent]),
-/// so a user who removed the synthesized entry and added one of their own —
-/// a real, one-item breakdown — does not slip through.
-///
-/// **The macros belong in that comparison** (P8-03b): `asSingleComponent`
-/// carries none, so a component typed with the SAME name and exactly
-/// proportional calories but with own macros differed from the rescaled one in
-/// nothing but `proteinG`/`carbsG`/`fatG`. It went down the gram path, `items`
-/// stayed empty and the typed values were silently dropped in favour of the
-/// meal's old macro strings — the very "nutrients OFF does not deliver, typed
-/// in by hand" case. The macro-free identical case stays weight-only, which
-/// changes no number.
-int? _weightOnlyGrams(
-  MealAnalysisResult current,
-  List<MealComponent> adjusted,
-) {
-  if (current.hasItemizedBreakdown || adjusted.length != 1) return null;
-  final single = adjusted.single;
-  final rescaled = current.asSingleComponent.adjustedToGrams(single.grams);
-  if (single.name != rescaled.name ||
-      single.grams != rescaled.grams ||
-      single.caloriesKcal != rescaled.caloriesKcal ||
-      single.proteinG != rescaled.proteinG ||
-      single.carbsG != rescaled.carbsG ||
-      single.fatG != rescaled.fatG) {
-    return null;
-  }
-  return single.grams;
 }
 
 /// What the sheet was closed with. Null = plain close.
@@ -468,27 +457,7 @@ class _MealAnalysisSheetState extends State<MealAnalysisSheet> {
     final result = _result;
     if (result == null || _addedToDailyTotal || _saving) return;
 
-    // Last guard before the diary (B7). Search and barcode already throw
-    // [ProductWithoutNutritionException] in the service, but the photo AI path
-    // bypasses that filter, and a 0 kcal entry is indistinguishable from a
-    // real meal without calories — it skews the daily total silently.
-    //
-    // Deliberately no silent abort and no disabled button: the user learns
-    // the reason and the way out ("adjust" -> enter components).
-    //
-    // explicitZeroKcal: a MEASURED 0 (water, zero drinks) carries its marker
-    // from the product database and may be logged — the guard targets the
-    // sentinel "0 = unknown", not the product.
-    if (result.caloriesKcal <= 0 && !result.explicitZeroKcal) {
-      showAppSnack(
-        context,
-        context.l10n.foodMealWithoutCaloriesMessage,
-        icon: AppIcons.error,
-        tone: SnackTone.error,
-        duration: kSnackError,
-      );
-      return;
-    }
+    if (!checkMealCalories(context, result)) return;
 
     setState(() => _saving = true);
     String? id;
@@ -527,6 +496,7 @@ class _MealAnalysisSheetState extends State<MealAnalysisSheet> {
     // If already logged, hand the COMPLETE scaled result (kcal AND macros) to
     // exactly that row; a kcal-only delta froze macros and hit the wrong meal.
     if (wasAdded && loggedId != null) {
+      if (!checkMealCalories(context, updated)) return;
       setState(() => _saving = true);
       final saved = await tryPersistChange(
         context,
@@ -622,8 +592,10 @@ class _MealAnalysisSheetState extends State<MealAnalysisSheet> {
                             clockLabel: (at) => formatMealTime(context, at),
                           ),
                     lifted: lifted,
-                    // "Not found" is final; a retry is for the connection.
-                    onRetry: widget.retry == null || isFinalBarcodeAnswer(error)
+                    onRetry:
+                        widget.retry == null ||
+                            isFinalBarcodeAnswer(error) ||
+                            _requiresAnotherPhoto(error)
                         ? null
                         : _retry,
                     onManualEntry: _manualEntry,
@@ -676,7 +648,7 @@ class _MealAnalysisSheetState extends State<MealAnalysisSheet> {
             ),
             child: MealResultActions(
               added: _addedToDailyTotal,
-              onAdjust: _adjustPortion,
+              onAdjust: _result!.hasNoPortionWeight ? null : _adjustPortion,
               onAdd: _addToDaily,
             ),
           ),

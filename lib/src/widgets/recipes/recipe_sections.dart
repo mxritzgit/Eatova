@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
+import '../../models/fitness_recipe.dart';
 import '../../theme/app_tokens.dart';
+import '../common/decimal_text.dart';
 import '../design/design.dart';
 
 // ---------------------------------------------------------------------------
@@ -115,6 +117,31 @@ class RecipeParagraph extends StatelessWidget {
       style: _bodyStyle(context.t, muted: value.isEmpty),
     );
   }
+}
+
+/// Only weighed ingredients scale. Mark the original free-text amounts
+/// separately so a plan's serving count cannot be mistaken for their basis.
+String weighedIngredientLines(
+  FitnessRecipe recipe,
+  AppLocalizations l10n, {
+  double? servings,
+}) {
+  final factor = servings == null ? 1.0 : servings / recipe.batchServings;
+  String weight(double grams) {
+    final amount = grams * factor;
+    // The smallest valid share is 0.001 g × 0.1 / 100.
+    return formatDecimal(amount, l10n, maxFractionDigits: amount < .0005 ? 6 : 3);
+  }
+
+  return [
+    for (final item in recipe.structuredIngredients)
+      '${weight(item.grams)} g ${item.displayName(l10n)}',
+    if (recipe.ingredients.trim().isNotEmpty) ...[
+      if (servings != null || recipe.batchServings != 1)
+        recipe.sourceIngredientQuantityHint(l10n),
+      recipe.ingredients.trim(),
+    ],
+  ].join('\n');
 }
 
 /// Ingredients as bullet lines (accent dot + text) under an optional

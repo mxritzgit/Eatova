@@ -30,11 +30,38 @@ HealthDataPoint _weight(String uuid, String source, DateTime at) =>
 class _Health extends Health {
   List<HealthDataPoint> points = const [];
   Object? readError;
+  void Function()? onRead;
+  bool? writeGrant = true;
+  final written = <double>[];
   final deleted = <String>[];
   (DateTime, DateTime)? window;
 
   @override
   Future<void> configure() async {}
+
+  @override
+  Future<bool?> hasPermissions(
+    List<HealthDataType> types, {
+    List<HealthDataAccess>? permissions,
+  }) async {
+    onRead?.call();
+    return writeGrant;
+  }
+
+  @override
+  Future<bool> writeHealthData({
+    required double value,
+    HealthDataUnit? unit,
+    required HealthDataType type,
+    required DateTime startTime,
+    String? clientRecordId,
+    double? clientRecordVersion,
+    DateTime? endTime,
+    RecordingMethod recordingMethod = RecordingMethod.automatic,
+  }) async {
+    written.add(value);
+    return true;
+  }
 
   @override
   Future<List<HealthDataPoint>> getHealthDataFromTypes({
@@ -46,6 +73,7 @@ class _Health extends Health {
   }) async {
     expect(types, [HealthDataType.WEIGHT]);
     window = (startTime, endTime);
+    onRead?.call();
     final error = readError;
     if (error != null) throw error;
     return points;
@@ -73,6 +101,23 @@ void main() {
     );
     CrashReporter.debugSentrySink = (_, _, _) {};
     addTearDown(() => CrashReporter.debugSentrySink = null);
+  });
+
+  test('a reset during a native read stops the pending write or delete', () async {
+    plugin.points = [_weight('own', _own, _at)];
+    plugin.onRead = service.reset;
+
+    expect(await service.writeWeight(81, _at), isFalse);
+    expect(await service.deleteOwnWeight(_at), isFalse);
+    expect(plugin.written, isEmpty);
+    expect(plugin.deleted, isEmpty);
+
+    plugin.onRead = null;
+    plugin.writeGrant = null;
+    expect(await service.writeWeight(82, _at), isFalse);
+    plugin.writeGrant = true;
+    expect(await service.writeWeight(83, _at), isTrue);
+    expect(plugin.written, [83]);
   });
 
   test("deletes only Eatova's own sample at the moment", () async {

@@ -138,9 +138,10 @@ class _FakeCameraPlatform extends CameraPlatform
 /// Gives the gallery button a fixed image, without a platform channel.
 class _FakeImagePickerPlatform extends ImagePickerPlatform
     with MockPlatformInterfaceMixin {
-  _FakeImagePickerPlatform(this.result);
+  _FakeImagePickerPlatform(this.result, {this.failure});
 
   final XFile? result;
+  final PlatformException? failure;
   int calls = 0;
 
   @override
@@ -149,6 +150,7 @@ class _FakeImagePickerPlatform extends ImagePickerPlatform
     ImagePickerOptions options = const ImagePickerOptions(),
   }) async {
     calls += 1;
+    if (failure case final error?) throw error;
     return result;
   }
 }
@@ -400,6 +402,14 @@ void main() {
             ? const [DeviceOrientation.portraitUp]
             : isEmpty,
       );
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        expect(fake.flashModes, [FlashMode.off]);
+        _sendToBackground(tester);
+        await _flush(tester);
+        _bringToForeground(tester);
+        await _flush(tester);
+        expect(fake.flashModes, [FlashMode.off, FlashMode.off]);
+      }
     },
     variant: const TargetPlatformVariant(<TargetPlatform>{
       TargetPlatform.iOS,
@@ -407,38 +417,45 @@ void main() {
     }),
   );
 
-  // Review I-2: capture and gallery errors toast while the sheet stays open,
-  // so the sheet needs its own host above the scrim. The error paths are not
-  // triggerable here (takePicture has no fake), so pin the host in the tree —
-  // around the controls, inside the panel.
-  testWidgets('das Kamera-Sheet traegt einen SnackHost um seine Bedienelemente',
+  testWidgets('gallery errors fit above the scrim and leave the gallery usable',
       (tester) async {
-    final fake = _FakeCameraPlatform();
-    CameraPlatform.instance = fake;
-
-    await _pumpSheet(tester);
-
-    expect(find.byType(SnackHost), findsOneWidget);
-    expect(
-      find.ancestor(
-        of: find.byKey(const ValueKey('meal-camera-shutter')),
-        matching: find.byType(SnackHost),
-      ),
-      findsOneWidget,
+    CameraPlatform.instance = _FakeCameraPlatform();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 24);
+    addTearDown(tester.view.reset);
+    await pumpLocalized(
+      tester,
+      const MealCameraSheet(initialSlot: MealSlot.lunch),
+      textScale: 2,
+      safeArea: false,
+      settle: true,
     );
-    expect(
-      find.ancestor(
+    final gallery = find.byKey(const ValueKey('meal-camera-gallery'));
+    for (final (code, message) in [
+      ('photo_access_denied', deL10n.foodGalleryPermissionError),
+      ('already_active', deL10n.foodImageLoadFailedMessage),
+    ]) {
+      ImagePickerPlatform.instance = _FakeImagePickerPlatform(
+        null,
+        failure: PlatformException(code: code),
+      );
+      await tester.tap(gallery);
+      await tester.pumpAndSettle();
+      final toast = find.descendant(
         of: find.byType(SnackHost),
-        matching: find.byType(MealCameraSheet),
-      ),
-      findsOneWidget,
-      reason: 'der Host gehoert INS Sheet, nicht um es herum',
-    );
-    // The host must not swallow the controls: the close button still works.
-    expect(find.byKey(const ValueKey('meal-camera-close')).hitTestable(),
-        findsOneWidget);
-    expect(find.byKey(const ValueKey('meal-camera-gallery')).hitTestable(),
-        findsOneWidget);
+        matching: find.byType(Scaffold),
+      );
+      final area = tester.getRect(toast);
+      final text = tester.getRect(find.text(message));
+      expect(text.top, greaterThanOrEqualTo(area.top), reason: code);
+      expect(text.bottom, lessThanOrEqualTo(area.bottom), reason: code);
+      expect(gallery.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pump(kSnackError + const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsNothing);
+    }
   });
 
   group('D3 · Kamera nach Unterbrechung', () {
@@ -626,6 +643,64 @@ void main() {
   });
 
   group('C4 · Galerie-Pfad im Kamera-Sheet', () {
+    testWidgets('a late photo cannot pop the entry sheet during dismissal', (
+      tester,
+    ) async {
+      CameraPlatform.instance = _FakeCameraPlatform();
+      ImagePickerPlatform.instance = _FakeImagePickerPlatform(
+        XFile.fromData(_geotaggedJpeg(width: 32, height: 32)),
+      );
+      await pumpLocalized(
+        tester,
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showModalBottomSheet<Object?>(
+              context: context,
+              builder: (context) => TextButton(
+                onPressed: () => const InAppMealCameraLauncher().launch(
+                  context,
+                  initialSlot: MealSlot.lunch,
+                ),
+                child: const Text('entry draft'),
+              ),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+        reducedMotion: false,
+        safeArea: false,
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('entry draft'));
+      await tester.pumpAndSettle();
+
+      // Start the real picker callback, then pop before its first await
+      // returns. Keep fake animation time still until the isolate completes.
+      final gallery = tester.widget<InkWell>(
+        find.descendant(
+          of: find.byKey(const ValueKey('meal-camera-gallery')),
+          matching: find.byType(InkWell),
+        ),
+      );
+      final pick = gallery.onTap! as AsyncCallback;
+      var done = false;
+      unawaited(pick().then((_) => done = true));
+      final camera = find.byType(MealCameraSheet);
+      Navigator.of(tester.element(camera)).pop();
+      await tester.pump();
+      for (var i = 0; i < 100 && !done; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pump();
+      }
+      expect(done, isTrue);
+      expect(camera, findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.text('entry draft').hitTestable(), findsOneWidget);
+    });
+
     testWidgets('gewaehltes Galerie-Foto verlaesst das Sheet ohne GPS/EXIF',
         (tester) async {
       final camera = _FakeCameraPlatform();

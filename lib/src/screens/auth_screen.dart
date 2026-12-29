@@ -45,9 +45,22 @@ class _AuthScreenState extends State<AuthScreen> {
   String? _message;
   String? _error;
 
-  /// Address whose login failed with "e-mail not confirmed": the error note
-  /// then offers the signup code page instead of ending in a dead end.
+  /// The signup and "e-mail not confirmed" notes can reopen the code page
+  /// while the entered address is still the one that received the code.
   String? _unconfirmedEmail;
+
+  @override
+  void initState() {
+    super.initState();
+    _emailController.addListener(_onEmailChanged);
+  }
+
+  void _onEmailChanged() {
+    final unconfirmed = _unconfirmedEmail;
+    if (unconfirmed == null) return;
+    final email = _emailController.text.trim().toLowerCase();
+    if (email != unconfirmed.toLowerCase()) setState(_clearNotes);
+  }
 
   @override
   void dispose() {
@@ -136,7 +149,10 @@ class _AuthScreenState extends State<AuthScreen> {
         }
         // Lets the password manager store the new credentials.
         TextInput.finishAutofillContext();
-        setState(() => _message = l10n.authSignupCodeSent(email));
+        setState(() {
+          _unconfirmedEmail = email;
+          _message = l10n.authSignupCodeSent(email);
+        });
         // Straight to code entry: confirmation runs through the 8-digit code
         // from the mail, no longer a link.
         await _openSignupCode(email);
@@ -182,6 +198,7 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() {
       _clearNotes();
       _isRegister = false;
+      _passwordVisible = false;
       _emailController.text = result.email;
       _passwordController.clear();
       _message = result.flow == AuthCodeFlow.recovery
@@ -224,14 +241,8 @@ class _AuthScreenState extends State<AuthScreen> {
   /// GoTrue's "address already has an account", by code or by its sentence.
   /// The Before User Created hook answers 422 `User already registered`, code
   /// `unknown`, so only the sentence matches it.
-  bool _isExistingAccount(Object error) {
-    if (error is AuthException &&
-        (error.code == 'user_already_exists' || error.code == 'email_exists')) {
-      return true;
-    }
-    final raw = error.toString().toLowerCase();
-    return raw.contains('already registered') || raw.contains('already exists');
-  }
+  bool _isExistingAccount(Object error) =>
+      classifyAuthError(error).kind == AuthErrorKind.emailTaken;
 
   /// GoTrue code first, then its known sentence — never a localized text.
   static bool _matches(Object error, String code, String sentence) {
@@ -283,6 +294,10 @@ class _AuthScreenState extends State<AuthScreen> {
     if (isAuthNetworkError(error)) return l10n.authCodeOfflineError;
     final classified = classifyAuthError(error);
     switch (classified.kind) {
+      case AuthErrorKind.passwordWeak when _isRegister:
+        return l10n.settingsAccountPasswordWeak;
+      case AuthErrorKind.emailInvalid when _isRegister:
+        return l10n.authErrorInvalidEmail;
       case AuthErrorKind.quotaExhausted:
         return l10n.authCodeQuotaExhausted;
       case AuthErrorKind.sendThrottled:
@@ -331,14 +346,14 @@ class _AuthScreenState extends State<AuthScreen> {
     final t = context.t;
     final l10n = context.l10n;
     final unconfirmed = _unconfirmedEmail;
-    // Which field a LOCAL validation note is about, read off the note itself:
-    // that field's capsule takes the error tint. Server answers name no field.
+    // Only tint a field when the validation note identifies it.
     final error = _error;
     final invalidField = error == null
         ? null
         : error == l10n.authErrorInvalidEmail
         ? _FormField.email
         : error == l10n.authErrorPasswordMissing ||
+              error == l10n.settingsAccountPasswordWeak ||
               error ==
                   l10n.authErrorPasswordTooShort(kAccountMinPasswordLength)
         ? _FormField.password
@@ -403,7 +418,10 @@ class _AuthScreenState extends State<AuthScreen> {
                           onEnterCode: unconfirmed == null
                               ? null
                               : () {
-                                  if (!_busy) _openSignupCode(unconfirmed);
+                                  if (_busy || _unconfirmedEmail != unconfirmed) {
+                                    return;
+                                  }
+                                  _openSignupCode(unconfirmed);
                                 },
                         ),
                       ),
@@ -614,7 +632,7 @@ class _EmailForm extends StatelessWidget {
   final VoidCallback onSubmit;
   final VoidCallback onForgotPassword;
 
-  /// Set only after "e-mail not confirmed": opens the signup code page.
+  /// Opens the signup code page for an unconfirmed address.
   final VoidCallback? onEnterCode;
 
   @override
@@ -730,6 +748,9 @@ class _EmailForm extends StatelessWidget {
             noteKey: const ValueKey('auth-message'),
             text: message!,
             tone: AuthNoteTone.info,
+            actionKey: const ValueKey('auth-enter-code'),
+            actionLabel: onEnterCode == null ? null : l10n.authEnterCodeCta,
+            onAction: busy ? null : onEnterCode,
           ),
         ],
         SizedBox(height: hasNote ? 20 : afterFields + 6),

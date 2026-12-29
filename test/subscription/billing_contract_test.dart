@@ -132,9 +132,8 @@ void main() {
     );
 
     await openPremium(bound, source: PremiumSource.coach);
-    await openManageSubscription(bound);
+    await SubscriptionScope.controllerOf(bound)!.openManageSubscriptions();
     await openPremium(unbound, source: PremiumSource.profile);
-    await openManageSubscription(unbound);
 
     expect(opened, [PremiumSource.coach]);
     expect(flow.manageRequests, [

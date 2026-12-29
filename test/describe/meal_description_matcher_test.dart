@@ -380,6 +380,31 @@ void main() {
       },
     );
 
+    test('eine kleine Teeportion rundet nur mit bekannter Dichte auf 0', () async {
+      final tea = _product('1', 'Tee', kcal: 1, servingQuantity: 2);
+      final saved = _product('2', 'Tee', kcal: 1, servingQuantity: 2);
+      final draft = await _matcher(
+        _FakeProducts({'Tee': _hits([tea])}),
+        favorites: () => [_favorite(saved.result, day: 9)],
+      ).match(_meal([_food('Tee', grams: 2, kcal: 0, stated: true)]));
+      expect(tea.result.explicitZeroKcal, isTrue);
+      final line = draft.items.single;
+      expect(line.candidates, hasLength(3));
+      for (final candidate in line.candidates) {
+        final chosen = line.withCandidate(candidate);
+        final small = draft.replaceItem(0, chosen);
+        expect(small.caloriesKcal, 0);
+        expect(small.isLoggable, !chosen.isEstimate);
+        final result = small.toResult();
+        expect(result.explicitZeroKcal, !chosen.isEstimate);
+        if (!chosen.isEstimate) {
+          expect(result.adjustedToGrams(100).caloriesKcal, 1);
+        }
+        final large = draft.replaceItem(0, chosen.withGrams(100));
+        expect(large.toResult().explicitZeroKcal, isFalse);
+      }
+    });
+
     // Which title words have to match: the "Titel und Komposita" table below.
 
     test('hoechstens vier Kandidaten, die Schaetzung immer dabei', () async {

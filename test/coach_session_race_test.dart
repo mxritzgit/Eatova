@@ -303,6 +303,32 @@ String _feldText(WidgetTester tester) =>
 final DateTime _spaeteAntwort = DateTime(2026, 9, 8, 12, 0, 1);
 
 void main() {
+  testWidgets('an open sessions sheet follows the first history load', (
+    tester,
+  ) async {
+    final svc = _RaceCoach.create();
+    final sessions = await svc.loadSessions();
+    final loading = Completer<List<ChatSession>>();
+    svc.sessionLoads.add(loading);
+    await pumpLocalized(
+      tester,
+      CoachChatScreen(service: svc),
+      surfaceSize: _usableSize,
+      safeArea: false,
+    );
+    await _pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('coach-sessions-open')));
+    await _pumpFrames(tester);
+    expect(find.byKey(const ValueKey('coach-sessions-new')), findsOneWidget);
+    expect(find.byKey(const ValueKey('coach-sessions-empty')), findsNothing);
+    loading.complete(sessions);
+    await tester.pumpAndSettle();
+    expect(find.text('Chat A'), findsOneWidget);
+    await tester.tap(find.text('Chat B'));
+    await tester.pumpAndSettle();
+    expect(find.text(_RaceCoach.verlaufB), findsOneWidget);
+  });
+
   testWidgets(
     'der Server hat in einer ANDEREN Sitzung gespeichert: die App folgt ihm, '
     'statt die Antwort lokal anzuhaengen',
@@ -497,6 +523,26 @@ void main() {
     expect(find.text('Recovered A answer'), findsOneWidget);
     expect(find.textContaining('Dein Verlauf konnte nicht geladen'),
         findsNothing);
+  });
+
+  testWidgets('a remapped recipe survives a missing assistant row', (
+    tester,
+  ) async {
+    final svc = _RaceCoach.create();
+    await _pumpCoach(tester, svc);
+    await _tippenUndSenden(tester, '/recipe Huehnchenauflauf');
+    svc.offeneRezepte.single.complete(const CoachRecipeReply(
+      reply: 'Recipe in B',
+      refusal: false,
+      proposal: _vorschlag,
+      sessionId: 's2',
+      remaining: 4,
+      dailyLimit: 5,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text(_RaceCoach.verlaufB), findsOneWidget);
+    expect(find.text('Huehnchenauflauf'), findsOneWidget);
+    expect(find.byKey(const ValueKey('coach-unsent')), findsNothing);
   });
 
   testWidgets('reentered A shows an accepted recipe even without a history row',
@@ -868,6 +914,48 @@ void main() {
         findsAtLeastNWidgets(1),
         reason: 'die C8-Offenlegung steht auch in diesem Fall im Sheet',
       );
+    },
+  );
+
+  testWidgets(
+    'Die letzte Antwort aktualisiert das offene Info-Sheet und schliesst '
+    'das Befehlsmenue, ohne den Entwurf zu verlieren',
+    (tester) async {
+      final svc = _RaceCoach.create()
+        ..quota = const ChatQuotaSnapshot(
+          used: 1,
+          remaining: 4,
+          dailyLimit: 5,
+          limitAssumed: true,
+        );
+      await _pumpCoach(tester, svc);
+      await _tippenUndSenden(tester, 'Letzte Frage');
+      await tester.enterText(find.byKey(const ValueKey('coach-input')), '/re');
+      await tester.pumpAndSettle();
+      final menu = find.byKey(const ValueKey('coach-command-menu'));
+      expect(menu, findsOneWidget);
+
+      await _oeffneInfoSheet(tester);
+      final unknown = find.byKey(const ValueKey('coach-info-limit-unbekannt'));
+      expect(unknown, findsOneWidget, reason: '5 ist nur eine Annahme');
+      svc.offen.single.complete(
+        const CoachChatReply(
+          reply: 'Antwort',
+          refusal: false,
+          sessionId: 's1',
+          remaining: 0,
+          dailyLimit: 2,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(unknown, findsNothing);
+      expect(find.text('0 / 2'), findsOneWidget);
+      Navigator.of(tester.element(find.text('0 / 2'))).pop();
+      await tester.pumpAndSettle();
+
+      expect(_feldText(tester), '/re');
+      expect(menu, findsNothing);
+      expect(find.byKey(const ValueKey('coach-quota-hint')), findsOneWidget);
     },
   );
 

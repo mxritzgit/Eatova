@@ -11,39 +11,28 @@ part of 'recipes_screen.dart';
 String recipeAsPlainText(
   FitnessRecipe recipe,
   AppLocalizations l10n, {
-  double servings = 1,
+  double? servings,
 }) {
   final nutrition = recipe.displayNutrition;
   final kcal = nutrition.caloriesKcal, protein = nutrition.proteinG;
-  final freeIngredients = recipe.ingredients.trim();
-  final planned = servings == 1 ||
-          (freeIngredients.isEmpty && !recipe.hasStructuredIngredients)
+  final ingredients =
+      recipe.ingredients.trim().isEmpty && !recipe.hasStructuredIngredients
       ? null
-      : _plannedIngredients(recipe, servings, l10n);
-  final ingredients = planned != null
-      ? '${planned.hint}\n${planned.text.trim()}'
-      : recipe.hasStructuredIngredients
-      ? [
-          for (final i in recipe.structuredIngredients)
-            '${_nutritionNumber(i.grams, l10n)} g ${i.displayName(l10n)}',
-          if (freeIngredients.isNotEmpty) freeIngredients,
-        ].join('\n')
-      : freeIngredients.isEmpty
-      ? ''
-      : recipe.displayIngredients(l10n).trim();
+      : _detailIngredients(recipe, servings, l10n);
   final preparation = recipe.preparation.trim().isEmpty
       ? ''
       : recipe.displayPreparation(l10n).trim();
   final portion = recipe.displayPortion(l10n).trim();
   return [
     recipe.displayTitle(l10n),
-    if (kcal != null && protein != null)
+    if (!recipe.hasUnclearNutritionBasis && kcal != null && protein != null)
       l10n.recipesKcalProteinSummary(kcal.round(), protein.round()),
     if (portion.isNotEmpty) '${l10n.recipesSectionPortion}: $portion',
-    if (ingredients.isNotEmpty) ...[
+    if (ingredients != null) ...[
       '',
       l10n.recipesSectionIngredients,
-      ingredients,
+      if (ingredients.hint.isNotEmpty) ingredients.hint,
+      ingredients.text.trim(),
     ],
     if (preparation.isNotEmpty) ...[
       '',
@@ -56,13 +45,26 @@ String recipeAsPlainText(
 /// The catalogs' ingredient texts, which are written for one serving. A meal
 /// plan snapshot of a catalog recipe is a user row with the same slug and
 /// text; the shopping list reads it the same way.
-final Set<(String, String)> _catalogIngredientTexts = {
+final Map<(String, String), FitnessRecipe> _catalogIngredientTexts = {
   for (final recipe in [...recipeCatalogDe, ...recipeCatalogEn])
-    (recipe.slug, recipe.ingredients),
+    (recipe.slug, recipe.ingredients): recipe,
 };
 
 bool _isCatalogText(FitnessRecipe recipe) =>
-    _catalogIngredientTexts.contains((recipe.slug, recipe.ingredients));
+    _catalogIngredientTexts.containsKey((recipe.slug, recipe.ingredients));
+
+/// A plan snapshot has no avoidance tags. Reuse the reviewed catalog tags
+/// only for the same ingredients and preparation, never for a changed dish.
+FitnessRecipe _reviewedRecipe(FitnessRecipe snapshot) {
+  final entry = _catalogIngredientTexts[(snapshot.slug, snapshot.ingredients)];
+  if (entry == null ||
+      entry.title != snapshot.title ||
+      entry.preparation != snapshot.preparation ||
+      snapshot.hasStructuredIngredients) {
+    return snapshot;
+  }
+  return entry;
+}
 
 /// The ingredient lines and their hint for [servings] portions of [recipe],
 /// as a planned meal opens them. Amounts are converted where that is safe:
@@ -70,29 +72,31 @@ bool _isCatalogText(FitnessRecipe recipe) =>
 /// text whose every line converts. Otherwise they stay as written and the
 /// hint says so: per serving for a catalog text, an unconfirmed basis for an
 /// own or Coach one (as the shopping list reads them).
-({String text, String hint}) _plannedIngredients(
+({String text, String hint}) _detailIngredients(
   FitnessRecipe recipe,
-  double servings,
+  double? servings,
   AppLocalizations l10n,
 ) {
-  final count = formatDecimal(servings, l10n, maxFractionDigits: 3);
   if (recipe.hasStructuredIngredients) {
-    final factor = servings / recipe.batchServings;
     return (
-      text: [
-        for (final i in recipe.structuredIngredients)
-          '${_nutritionNumber(i.grams * factor, l10n)} g ${i.displayName(l10n)}',
-        if (recipe.ingredients.isNotEmpty) recipe.ingredients,
-      ].join('\n'),
-      hint: l10n.recipeIngredientsForServings(servings),
+      text: weighedIngredientLines(recipe, l10n, servings: servings),
+      hint: servings != null
+          ? l10n.recipeIngredientsForServings(servings)
+          : recipe.batchServings != 1
+          ? l10n.recipeIngredientsOriginalBatch(recipe.batchServings)
+          : '',
     );
   }
   if (recipe.hasImportedIngredientContext) {
     return (
-      text: recipe.displayIngredients(l10n, servings: servings),
-      hint: recipe.ingredientQuantityHint(l10n, servings: servings),
+      text: recipe.displayIngredients(l10n, servings: servings ?? 1),
+      hint: recipe.ingredientQuantityHint(l10n, servings: servings ?? 1),
     );
   }
+  if (servings == null) {
+    return (text: recipe.displayIngredients(l10n), hint: '');
+  }
+  final count = formatDecimal(servings, l10n, maxFractionDigits: 3);
   final catalog = _isCatalogText(recipe);
   if (catalog) {
     final projection = projectRecipeIngredients(
@@ -133,13 +137,13 @@ class RecipeDetailScreen extends StatefulWidget {
     this.showAddAction = true,
     this.avoidances = const <FoodAvoidance>{},
     this.onPlan,
-    this.servings = 1,
+    this.servings,
     this.onEatPlanned,
   });
 
-  /// The portions the ingredients are shown for: a planned meal's servings
-  /// ([_plannedIngredients]). Nutrition stays per portion.
-  final double servings;
+  /// A planned meal's servings, including a plan for just one portion.
+  /// Null keeps the original batch. Nutrition stays per portion.
+  final double? servings;
 
   /// "Zum Speiseplan": opens the plan editor with this recipe chosen
   /// (`MealPlanScreen.planRecipe`). Null hides the action.
@@ -310,7 +314,18 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
       onEat: widget.onEatPlanned,
       isSessionCurrent: widget.isSessionCurrent,
     );
-    if (eaten && mounted) Navigator.of(context).pop();
+    if (eaten && mounted && widget.isSessionCurrent?.call() != false) {
+      finishOwnRoute(context);
+    }
+  }
+
+  Future<void> _showHistory() async {
+    final restored = await widget.onOpenHistory!(_historySlug!);
+    if (!restored || !mounted || widget.isSessionCurrent?.call() == false) {
+      return;
+    }
+    // Drop the stale detail, leaving any reminder above it untouched.
+    finishOwnRoute(context);
   }
 
   Future<bool> _confirmNutritionBasis() async {
@@ -334,6 +349,8 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
         },
       ),
       isDismissible: false,
+      // The Material handle can dismiss a pending save even with drag off.
+      dragHandle: false,
       enableDrag: false,
     );
     _editing = false;
@@ -367,6 +384,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
           : await _edit();
       if (!prepared ||
           !context.mounted ||
+          ModalRoute.of(context)?.isCurrent != true ||
           !_canUseRecipe ||
           widget.isSessionCurrent?.call() == false ||
           !recipe.canLogServings(1)) {
@@ -381,6 +399,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
         onSave: (slot, servings) =>
             _add(context, selectedRecipe, slot, servings),
       ),
+      dragHandle: false,
       enableDrag: false,
     );
     if (!context.mounted || selection == null) return;
@@ -424,23 +443,10 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
     final pinAction =
         MediaQuery.sizeOf(context).height >= 700 &&
         MediaQuery.textScalerOf(context).scale(14) <= 19;
-    final planned = widget.servings == 1
-        ? null
-        : _plannedIngredients(recipe, widget.servings, l10n);
-    // One source for the ingredients card and the cooking mode.
-    final ingredients = (
-      hint:
-          planned?.hint ??
-          (recipe.hasImportedIngredientContext &&
-                  !recipe.hasStructuredIngredients
-              ? recipe.ingredientQuantityHint(l10n)
-              : l10n.recipeDetailIngredientsHint),
-      text:
-          planned?.text ??
-          (recipe.hasStructuredIngredients
-              ? '${recipe.structuredIngredients.map((i) => '${_nutritionNumber(i.grams, l10n)} g ${i.displayName(l10n)}').join('\n')}${recipe.ingredients.isEmpty ? '' : '\n${recipe.ingredients}'}'
-              : recipe.displayIngredients(l10n)),
-    );
+    final servings = widget.servings;
+    final reviewed = servings == null ? recipe : _reviewedRecipe(recipe);
+    final showAvoidance = reviewed.avoidedFoods(widget.avoidances).isNotEmpty;
+    final ingredients = _detailIngredients(recipe, servings, l10n);
     final steps = recipePreparationSteps(recipe.displayPreparation(l10n));
     return Scaffold(
       backgroundColor: t.bg,
@@ -554,16 +560,14 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
                               ),
                               const SizedBox(height: 8),
                             ],
-                            HeadingSemantics(
+                            HeadingSemantics.wrapping(
+                              recipe.displayTitle(l10n),
                               level: 1,
-                              child: Text(
-                                recipe.displayTitle(l10n),
-                                key: ValueKey('recipe-detail-${recipe.slug}'),
-                                style: AppType.display(
-                                  28,
-                                  color: t.onBrandSurface,
-                                  height: 1.12,
-                                ),
+                              textKey: ValueKey('recipe-detail-${recipe.slug}'),
+                              style: AppType.display(
+                                28,
+                                color: t.onBrandSurface,
+                                height: 1.12,
                               ),
                             ),
                             const SizedBox(height: 12),
@@ -586,16 +590,15 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
                 ),
                 // The status notes under the hero, one row: what the recipe
                 // contains that the user avoids, then its further categories.
-                if (recipe.avoidedFoods(widget.avoidances).isNotEmpty ||
-                    recipe.displayCategories.length > 1) ...[
+                if (showAvoidance || recipe.displayCategories.length > 1) ...[
                   const SizedBox(height: 14),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      if (recipe.avoidedFoods(widget.avoidances).isNotEmpty)
+                      if (showAvoidance)
                         RecipeAvoidHint(
-                          recipe: recipe,
+                          recipe: reviewed,
                           avoided: widget.avoidances,
                         ),
                       for (final category in recipe.displayCategories.skip(1))
@@ -655,13 +658,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
                             _saveHandle?.value.resolving == true ||
                                 _historySlug == null
                             ? null
-                            : () async {
-                                final restored = await widget
-                                    .onOpenHistory!(_historySlug!);
-                                if (restored && context.mounted) {
-                                  Navigator.pop(context);
-                                }
-                              },
+                            : _showHistory,
                         icon: AppIcons.history,
                         label: l10n.recipeHistoryTitle,
                       ),
@@ -713,7 +710,9 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
                   icon: AppIcons.shoppingBasket,
                   title: l10n.recipesSectionIngredients,
                   child: RecipeIngredientLines(
-                    hint: ingredients.hint,
+                    hint: ingredients.hint.isEmpty
+                        ? l10n.recipeDetailIngredientsHint
+                        : ingredients.hint,
                     text: ingredients.text,
                   ),
                 ),

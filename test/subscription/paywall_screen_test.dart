@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart' show DateFormat;
@@ -266,11 +267,17 @@ void main() {
           flow: FakePurchaseFlow.new,
           tap: 'paywall-buy',
           shown: ['paywall-plans'],
-          hidden: ['paywall-success'],
-          check: (tester, _) => expect(
-            tester.widget<PrimaryActionButton>(_key('paywall-buy')).busy,
-            isTrue,
-          ),
+          hidden: ['paywall-success', 'paywall-restore'],
+          check: (tester, _) {
+            expect(
+              tester.widget<PrimaryActionButton>(_key('paywall-buy')).busy,
+              isTrue,
+            );
+            expect(
+              tester.widget<InkWell>(_key('paywall-plan-monthly')).onTap,
+              isNull,
+            );
+          },
         ),
         (
           name: 'Zahlung ausstehend',
@@ -278,8 +285,11 @@ void main() {
           flow: () => FakePurchaseFlow()..onBuy = const [PurchasePending()],
           tap: 'paywall-buy',
           shown: ['paywall-pending', 'paywall-plans'],
-          hidden: ['paywall-success'],
-          check: null,
+          hidden: ['paywall-success', 'paywall-foot-charge'],
+          check: (tester, _) => expect(
+            tester.widget<PrimaryActionButton>(_key('paywall-buy')).onTap,
+            isNull,
+          ),
         ),
         (
           name: 'Erfolg',
@@ -463,7 +473,18 @@ void main() {
   testWidgets('an 320 px und 2.0x: Kauf und Free gleich hoch, der Fuss '
       'waechst hoechstens bis 1.3x', (tester) async {
     await withClock(Clock.fixed(kPlanDay), () async {
-      await _pump(tester, surfaceSize: const Size(320, 568), textScale: 2);
+      final (_, context) = await _pump(
+        tester,
+        surfaceSize: const Size(320, 568),
+        textScale: 2,
+      );
+      final eyebrow = tester.renderObject<RenderParagraph>(
+        find.descendant(
+          of: find.text(context.l10n.premiumEyebrow),
+          matching: find.byType(RichText),
+        ),
+      );
+      expect(eyebrow.didExceedMaxLines, isFalse);
       expect(
         tester.getSize(_key('paywall-buy')).height,
         tester.getSize(_key('paywall-continue-free')).height,

@@ -45,8 +45,10 @@ Future<void> showDataExportSheet(
   return showEatovaSheet<void>(
     context,
     Builder(
-      builder: (_) =>
-          DataExportSheet(snapshot: snapshot(), dateiTeilen: dateiTeilen),
+      builder: (_) => DataExportSheet(
+        snapshot: Future<String>.sync(snapshot),
+        dateiTeilen: dateiTeilen,
+      ),
     ),
   );
 }
@@ -105,7 +107,7 @@ class _DataExportSheetState extends State<DataExportSheet> {
     } catch (e, st) {
       dev.log(
         'DataExport: Auskunft nicht ladbar',
-        error: e,
+        error: e.runtimeType,
         stackTrace: st,
         name: 'data_export_sheet',
       );
@@ -131,7 +133,7 @@ class _DataExportSheetState extends State<DataExportSheet> {
       // unhandled zone error while the snack still claims success.
       dev.log(
         'DataExport: Kopieren fehlgeschlagen',
-        error: e,
+        error: e.runtimeType,
         stackTrace: st,
         name: 'data_export_sheet',
       );
@@ -167,7 +169,7 @@ class _DataExportSheetState extends State<DataExportSheet> {
       // sheet; the export is still there.
       dev.log(
         'DataExport: Teilen fehlgeschlagen',
-        error: e,
+        error: e.runtimeType,
         stackTrace: st,
         name: 'data_export_sheet',
       );
@@ -209,6 +211,18 @@ class _DataExportSheetState extends State<DataExportSheet> {
           value: (fields, path, value) =>
               exportReadableValue(fields, path, value, l10n),
         );
+
+  // Keep the diagnostics in the export, but don't count a list of failed
+  // tables as successfully downloaded records.
+  String _summary(ExportDocument document, AppLocalizations l10n) {
+    final tables = document.sections.where(
+      (section) => DataExportService.alleExportTabellen.contains(section.key),
+    );
+    return l10n.exportSummary(
+      tables.length,
+      tables.fold<int>(0, (sum, section) => sum + section.count),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -253,12 +267,9 @@ class _DataExportSheetState extends State<DataExportSheet> {
                       ),
                       const SizedBox(height: 14),
                       Text(
-                        document == null
+                        document == null || data?.umfang == null
                             ? l10n.exportOverview
-                            : l10n.exportSummary(
-                                document.sections.length,
-                                document.recordCount,
-                              ),
+                            : _summary(document, l10n),
                         style: AppType.display(20, color: t.ink),
                       ),
                       const SizedBox(height: 8),

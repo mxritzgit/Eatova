@@ -27,9 +27,7 @@ import 'support/recipe_navigation.dart';
 //   * Drag → BottomSheet._handleDragEnd → onClosing → Navigator.pop — does
 //     NOT ask PopScope.
 //
-// Also field validation: `user_recipes` only constrains `>= 0`, and the tighter
-// `logged_meals` bounds apply on logging (FitnessRecipe.toMealResult), so a
-// 50,000 kcal recipe could be created and then never used.
+// Field validation keeps saved recipes within the diary's limits.
 
 /// All input fields of the sheet. An eleventh one turns the "sheet has exactly
 /// as many fields as this list" test red, which also proves the discard guard
@@ -446,7 +444,7 @@ void main() {
     }
 
     testWidgetsRobust(
-        'was sich anlegen laesst, laesst sich auch loggen — toMealResult '
+        'was sich anlegen laesst, laesst sich auch loggen — das Rezept '
         'haelt jede logged_meals-Grenze ein', (tester) async {
       final capture = _CreateCapture();
       await _openSheet(tester, capture);
@@ -467,7 +465,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final rezept = capture.created.single;
-      final meal = rezept.toMealResult();
+      final meal = rezept.toMealResultForServings(1);
       expect(isValidMealName(meal.mealName), isTrue);
       expect(isValidMealCaloriesKcal(meal.caloriesKcal), isTrue);
       expect(isValidMealEstimatedG(meal.estimatedGrams), isTrue);

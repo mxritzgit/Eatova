@@ -230,7 +230,7 @@ void main() {
         ),
       );
       expect(assumed.premiumLimitFor(PlanFeature.mealAnalysis), 30);
-      expect(assumed.nextReset(), DateTime.utc(2026, 10, 26));
+      expect(assumed.resetAt, DateTime.utc(2026, 10, 26));
 
       final cached = PlanStatus.fromJson(_snapshot()..['tier'] = 'free')!;
       final yesterday = PlanStatus.fromJson(
@@ -254,7 +254,7 @@ void main() {
       for (final (name, plan, feature, left) in rows) {
         expect(plan.remaining(feature), left, reason: name);
       }
-      expect(yesterday.nextReset(), DateTime.utc(2026, 10, 26));
+      expect(yesterday.resetAt, DateTime.utc(2026, 10, 25));
       // The day turns at 00:00 UTC, not at local midnight.
       expect(
         cached.remaining(PlanFeature.coach, DateTime.utc(2026, 10, 25, 23, 59)),

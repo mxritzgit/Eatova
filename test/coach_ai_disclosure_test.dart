@@ -20,17 +20,13 @@ import 'support/harness.dart';
 // `service: null` is the screen's built-in offline state (logged out): no
 // network, no bootstrap, but hero and composer render normally.
 //
-// The (i) sheet exists in two versions — `_CoachInfoSheet` (known quota) and
-// `_CoachInfoSheetUnbekannt`. Both carry the same disclosure block, so the
-// last two tests check BOTH against the same list of l10n keys; changing one
-// side only turns exactly one of them red.
+// The (i) sheet must disclose the same data with or without a known quota.
 
 /// Usable area of an iPhone 16 Pro: the binding's 800x600 default is shorter
 /// than any target device and overflows the hero.
 const _usableSize = Size(402, 781);
 
-/// Networkless coach service reporting a KNOWN quota — the only way to open
-/// the second sheet version.
+/// Networkless coach service reporting a known quota.
 ///
 /// `stopAutoRefresh()` is mandatory: GoTrue starts a periodic timer in its
 /// constructor that fails every widget test.
@@ -220,7 +216,7 @@ void main() {
       'die Offenlegung steht in der Fassung fuer UNBEKANNTES Kontingent '
       'vollstaendig und unveraendert', (tester) async {
     final l10n = await AppLocalizations.delegate.load(const Locale('de'));
-    // No service means no quota snapshot -> _CoachInfoSheetUnbekannt.
+    // No service means no quota snapshot.
     await _pumpCoach(tester);
     await tester.tap(find.byKey(const ValueKey('coach-info')));
     await tester.pumpAndSettle();
@@ -228,8 +224,7 @@ void main() {
     expect(
       _sheetTexte(tester).take(_c8Block(l10n).length).toList(),
       _c8Block(l10n),
-      reason: 'die zweite Fassung des Sheets ist ein eigener Bauplan — dieser '
-          'Test faellt um, sobald sie vom Original abweicht',
+      reason: 'die Offenlegung bleibt auch ohne bekannte Zahlen erhalten',
     );
     expect(
       find.byKey(const ValueKey('coach-info-limit-unbekannt')),

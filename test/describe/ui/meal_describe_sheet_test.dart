@@ -455,6 +455,67 @@ void main() {
       expect(h.logged.single.result.caloriesKcal, 65);
     });
 
+    testWidgets('line preview marks and includes estimated macros', (
+      tester,
+    ) async {
+      const product = DraftCandidate(
+        title: 'Toastbrot',
+        origin: DraftItemOrigin.product,
+        kcalPer100G: 260,
+      );
+      final host = DescribeHost();
+      host.matcher.draft = nutellaToastDraft().replaceItem(
+        1,
+        const DraftFoodItem(
+          described: toastDescribed,
+          selected: product,
+          candidates: [product, toastEstimate],
+          grams: 25,
+        ),
+      );
+      await openDescribe(tester, host: host);
+      await describe(tester, 'Nutella auf Toast');
+      final l10n = l10nOf(tester);
+      await _openLine(tester, 1);
+      for (final text in [
+        l10n.foodMacroProteinShort('2 g'),
+        l10n.foodDescribeOriginEstimate,
+      ]) {
+        expect(
+          find.descendant(
+            of: key('describe-line-portion'),
+            matching: find.text(text),
+          ),
+          findsOneWidget,
+        );
+      }
+    });
+
+    testWidgets('oversized totals must be corrected before Add or Edit', (
+      tester,
+    ) async {
+      await openDescribe(tester);
+      await describe(tester, 'Nutella auf Toast');
+      await _openLine(tester, 1);
+      await _tapVisible(tester, key('describe-line-remove'));
+      await tester.pumpAndSettle();
+      await _openLine(tester, 0);
+      // Nutella alone, 539 kcal per 100 g, yields 10780 kcal.
+      await tester.enterText(key('describe-grams-input'), '2000');
+      await tester.pump();
+      await _tapVisible(tester, key('describe-line-apply'));
+      await tester.pumpAndSettle();
+      expect(enabled(tester, key('meal-describe-add')), isFalse);
+      expect(
+        tester.widget<SoftPillButton>(key('meal-describe-edit')).onTap,
+        isNull,
+      );
+      expect(
+        find.text(l10nOf(tester).foodAddItemCaloriesRangeHint(0, 10000)),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('a 0 kcal draft says why Add is off; a measured 0 logs', (
       tester,
     ) async {
@@ -526,6 +587,37 @@ void main() {
       expect(h.outcome!.result!.caloriesKcal, 146);
     });
 
+    testWidgets('a late hint respects the chosen slot and Add closes its own sheet', (
+      tester,
+    ) async {
+      final h = await openDescribe(tester);
+      h.describer.pending = Completer();
+      h.matcher.draft = nutellaToastDraft(slotHint: MealSlot.breakfast);
+      await tester.enterText(describeInput, 'Nutella auf Toast');
+      await tester.pump();
+      await tester.tap(describeSubmit);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(key('describe-slot-dinner'));
+      await tester.pump();
+      h.describer.pending!.complete(h.describer.meal);
+      await tester.pumpAndSettle();
+
+      h.addGate = Completer<void>();
+      await _tapVisible(tester, key('meal-describe-add'));
+      await tester.pump();
+      expect(h.logged.single.slot, MealSlot.dinner);
+      unawaited(showDialog<void>(
+        context: tester.element(key('meal-describe-sheet')),
+        builder: (_) => const AlertDialog(content: Text('Reminder')),
+      ));
+      await tester.pumpAndSettle();
+      h.addGate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Reminder'), findsOneWidget);
+      expect(h.outcome?.slot, MealSlot.dinner);
+      expect(key('meal-describe-sheet'), findsNothing);
+    });
+
     testWidgets('a failed save keeps the draft and allows another Add', (
       tester,
     ) async {
@@ -593,12 +685,21 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(key('analyse-sheet'), findsOneWidget, reason: 'back');
-      await tester.fling(key('analyse-sheet'), const Offset(0, 500), 1500);
+      // The pending commit absorbs input above the sheet. Exercise the
+      // gesture at its position while verifying the child stays blocked.
+      final sheet = key('analyse-sheet');
+      expect(sheet.hitTestable(), findsNothing);
+      await tester.flingFrom(
+        tester.getRect(sheet).center,
+        const Offset(0, 500),
+        1500,
+      );
       await tester.pumpAndSettle();
       expect(key('analyse-sheet'), findsOneWidget, reason: 'drag');
 
       h.addGate!.complete();
       await tester.pumpAndSettle();
+      expect(key('analyse-sheet-close').hitTestable(), findsOneWidget);
       await tester.tap(key('analyse-sheet-close'));
       await tester.pumpAndSettle();
       expect(h.closed, isTrue);

@@ -277,7 +277,10 @@ class _PaywallScreenState extends State<PaywallScreen> {
               const SizedBox(height: 28),
               PaywallFinePrint(
                 selected: offer,
-                onRestore: controller.storeReady || premium ? _restore : null,
+                onRestore: state != PurchaseState.purchasing &&
+                        (controller.storeReady || premium)
+                    ? _restore
+                    : null,
                 restoring: state == PurchaseState.restoring,
               ),
             ]),
@@ -309,7 +312,11 @@ class _PaywallScreenState extends State<PaywallScreen> {
           offers: <PremiumOffer>[?yearly, ?monthly],
           selected: selected,
           savingsPercent: savings,
-          onChoose: choose,
+          // The store is already processing the chosen period and price.
+          onChoose: state == PurchaseState.purchasing ||
+                  state == PurchaseState.pending
+              ? null
+              : choose,
         ),
         if (state == PurchaseState.ownedByOther) ...<Widget>[
           const SizedBox(height: 12),
@@ -343,6 +350,13 @@ class _PaywallScreenState extends State<PaywallScreen> {
         label: l10n.premiumSuccessContinue,
         // The shown success is cleared once the screen is gone.
         onTap: () => unawaited(_leave()),
+      );
+    } else if (sells && state == PurchaseState.pending) {
+      // The store can report a pending payment before the server has a
+      // subscription row. Don't invite a second purchase in that window.
+      primary = PrimaryActionButton(
+        key: const ValueKey('paywall-buy'),
+        label: l10n.premiumPendingTitle,
       );
     } else if (sells && offer != null) {
       final trial = offer.period == PremiumPeriod.yearly && offer.hasTrial;

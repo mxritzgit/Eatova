@@ -103,6 +103,7 @@ Future<BuildContext> _pump(
   required ProductLookupService products,
   List<FavoriteMeal> favorites = const <FavoriteMeal>[],
   List<LoggedMeal> diary = const <LoggedMeal>[],
+  List<LoggedMeal> existing = const <LoggedMeal>[],
   List<(MealAnalysisResult, MealSlot)>? added,
   double textScale = 1.0,
   Size? surfaceSize,
@@ -116,6 +117,7 @@ Future<BuildContext> _pump(
       productService: products,
       photoInput: _SilentPhotos(),
       favorites: favorites,
+      existingMeals: existing,
       diaryMeals: () => diary,
       onAdd: (result, slot) {
         added?.add((result, slot));
@@ -159,6 +161,7 @@ void main() {
     final l10n = (await _pump(
       tester,
       products: products,
+      existing: [for (var i = 0; i < 10; i++) _log(_meal('Obst $i'), 5)],
       diary: [
         _log(_meal('Overnight Oats', kcal: 375, grams: 250), 1),
         _log(newest, 5),
@@ -203,7 +206,12 @@ void main() {
     );
 
     final quickAdd = find.byKey(const ValueKey('food-history-hit-quick-0'));
-    await tester.ensureVisible(quickAdd);
+    expect(find.byKey(const ValueKey('analyse-existing-meals')), findsOneWidget);
+    expect(
+      quickAdd.hitTestable(),
+      findsOneWidget,
+      reason: 'ein voller Frühstückseintrag darf die Suche nicht verdecken',
+    );
     await tester.tap(quickAdd);
     await tester.pump();
 

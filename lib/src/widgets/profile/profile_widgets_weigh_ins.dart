@@ -149,6 +149,7 @@ class _WeighInRow extends StatelessWidget {
     );
     return Semantics(
       button: onTap != null,
+      onTap: onTap,
       label: onTap == null
           ? '$day, $time, $kg kg. ${l10n.weightLogHistoryNotEditable}'
           : l10n.weightLogHistoryRowSemantics('$day, $time', kg),
@@ -272,7 +273,7 @@ class _WeighInWhen extends StatelessWidget {
         child: child!,
       ),
     );
-    if (picked != null) onTime(picked);
+    if (picked != null && context.mounted) onTime(picked);
   }
 
   @override

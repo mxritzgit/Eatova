@@ -20,7 +20,16 @@ final _old = FitnessRecipe.fromRow({
   'calories_kcal': 500,
 });
 RecipeVersion _version(int revision, {bool deleted = false}) => RecipeVersion(
-  recipe: _old,
+  recipe: _old.copyWith(
+    batchServings: 2,
+    structuredIngredients: [
+      RecipeIngredient(
+        name: 'Tofu',
+        grams: 250,
+        per100g: const RecipeNutrition(caloriesKcal: 120),
+      ),
+    ],
+  ),
   revision: revision,
   deleted: deleted,
   recordedAt: DateTime.utc(2026, 9, 20, 12),
@@ -113,16 +122,21 @@ void main() {
   ) async {
     pinPhoneViewport(tester);
     final restore = Completer<SyncDelivery>();
-    await tester.pumpWidget(
-      localizedApp(
-        RecipeHistoryScreen(
+    await pumpLocalized(
+      tester,
+      const SizedBox.shrink(),
+      locale: const Locale('en'),
+    );
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final result = navigator.push<SyncDelivery>(
+      MaterialPageRoute(
+        builder: (_) => RecipeHistoryScreen(
           loadHistory: ({slug, beforeRevision}) async =>
               _page(head: slug == null ? null : 19),
           restoreVersion: (recipe, {required expectedRevision}) =>
               restore.future,
           isSessionCurrent: () => true,
         ),
-        locale: const Locale('en'),
       ),
     );
     await tester.pumpAndSettle();
@@ -137,14 +151,67 @@ void main() {
     expect(label(), 'Restore version');
     expect(tester.widget<SoftPillButton>(pill).onTap, isNotNull);
 
-    await _openVersion(tester, 3);
+    await tester.ensureVisible(pill);
+    await tester.tap(pill);
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('recipe-history-confirm')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(label(), 'Restoring…');
     expect(tester.widget<SoftPillButton>(pill).onTap, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(label(), 'Restoring…');
     restore.complete(SyncDelivery.delivered);
     await tester.pumpAndSettle();
+    expect(find.byType(RecipeHistoryScreen), findsNothing);
+    expect(await result, SyncDelivery.delivered);
+  });
+
+  testWidgets('a restore under a reminder closes history and stale detail', (
+    tester,
+  ) async {
+    pinPhoneViewport(tester);
+    final save = Completer<SyncDelivery>();
+    await pumpLocalized(
+      tester,
+      RecipesScreen(
+        initialUserRecipes: [_old.copyWith(title: 'Current bowl')],
+        onAddMeal: (_, _) {},
+        onLoadRecipeHistory: ({slug, beforeRevision}) async => _page(head: 19),
+        onRestoreRecipe: (recipe, {required expectedRevision}) => save.future,
+      ),
+      locale: const Locale('en'),
+      settle: true,
+    );
+    for (final key in [
+      'recipes-tab-own',
+      'recipe-tile-${_old.slug}',
+      'recipe-detail-history',
+    ]) {
+      final target = find.byKey(ValueKey(key));
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    await _openVersion(tester, 3);
+    await tester.tap(find.byKey(const ValueKey('recipe-history-confirm')));
+    await tester.pumpAndSettle();
+    final reminder = showModalBottomSheet<double>(
+      context: tester.element(find.byType(RecipeHistoryScreen)),
+      builder: (_) => const Text('Weigh in'),
+    );
+    await tester.pumpAndSettle();
+    save.complete(SyncDelivery.delivered);
+    await tester.pumpAndSettle();
+    expect(find.text('Weigh in'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Weigh in'))).pop(72.5);
+    await tester.pumpAndSettle();
+    expect(await reminder, 72.5);
+    expect(find.byType(RecipeHistoryScreen), findsNothing);
+    expect(find.byType(RecipeDetailScreen), findsNothing);
+    expect(find.byKey(const ValueKey('recipes-tab-own')), findsOneWidget);
   });
 
   testWidgets('the pill says Checking while the head loads before the dialog', (
@@ -169,6 +236,8 @@ void main() {
     SoftPillButton button() => tester.widget<SoftPillButton>(pill);
     await tester.tap(find.byKey(const ValueKey('recipe-history-version-3')));
     await tester.pumpAndSettle();
+    expect(find.text('250 g Tofu'), findsOneWidget);
+    expect(find.text('Rice'), findsOneWidget);
     await tester.ensureVisible(pill);
     await tester.tap(pill);
     await tester.pump();

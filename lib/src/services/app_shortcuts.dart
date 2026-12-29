@@ -73,6 +73,9 @@ class PlatformAppShortcuts implements AppShortcuts {
       StreamController<AppEntry>.broadcast();
   AppEntry? _pending;
   ({AppEntry entry, DateTime at})? _lastPick;
+  // Cold launches can deliver a pick before the first shell subscribes.
+  // After sign-out ignore late platform callbacks until shortcuts return.
+  bool _acceptPicks = true;
   Future<void>? _started;
   Future<void> _queue = Future<void>.value();
 
@@ -92,12 +95,14 @@ class PlatformAppShortcuts implements AppShortcuts {
   }
 
   void _onAction(String type) {
+    if (!_acceptPicks) return;
     final entry = AppEntry.tryParse(type);
     if (entry == null) return;
     final now = clock.now();
     final last = _lastPick;
     if (last != null &&
         last.entry == entry &&
+        !now.isBefore(last.at) &&
         now.difference(last.at) < echoWindow) {
       return;
     }
@@ -124,20 +129,27 @@ class PlatformAppShortcuts implements AppShortcuts {
   }
 
   @override
-  Future<void> show(List<AppShortcut> shortcuts) => _enqueue(
-    () => _plugin.setShortcutItems(<ShortcutItem>[
-      for (final shortcut in shortcuts)
-        ShortcutItem(
-          type: shortcut.entry.id,
-          localizedTitle: shortcut.title,
-        ),
-    ]),
-    'app-shortcuts-show',
-  );
+  Future<void> show(List<AppShortcut> shortcuts) {
+    _acceptPicks = true;
+    return _enqueue(
+      () => _plugin.setShortcutItems(<ShortcutItem>[
+        for (final shortcut in shortcuts)
+          ShortcutItem(
+            type: shortcut.entry.id,
+            localizedTitle: shortcut.title,
+          ),
+      ]),
+      'app-shortcuts-show',
+    );
+  }
 
   @override
-  Future<void> clear() =>
-      _enqueue(_plugin.clearShortcutItems, 'app-shortcuts-clear');
+  Future<void> clear() {
+    _acceptPicks = false;
+    _pending = null;
+    _lastPick = null;
+    return _enqueue(_plugin.clearShortcutItems, 'app-shortcuts-clear');
+  }
 
   Future<void> _enqueue(Future<void> Function() action, String context) {
     final result = _queue.then((_) async {

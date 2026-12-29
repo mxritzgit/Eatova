@@ -145,7 +145,13 @@ class CoachChatService {
   @visibleForTesting
   set serverDailyLimit(int? value) => _serverTageslimit = value;
 
-  void _tageslimitMerken(int? limit) {
+  void _tageslimitMerken(int? limit, {DateTime? startedAt}) {
+    // The next quota RPC uses this limit. A late reply must not replace
+    // the current plan's limit just before that read.
+    if (startedAt != null &&
+        coachQuotaDay(startedAt) != coachQuotaDay(clock.now())) {
+      return;
+    }
     if (limit != null && limit > 0) _serverTageslimit = limit;
   }
 
@@ -772,7 +778,7 @@ class CoachChatService {
     // request's answer has to be younger than the request itself.
     final begonnen = clock.now();
     try {
-      return await _mitFrist(_chatFrist, (abbruch) async {
+      final reply = await _mitFrist(_chatFrist, (abbruch) async {
         final res = await _client.functions.invoke(
           'coach-chat',
           // B7 — the streaming opt-in. Deliberately still `invoke()`:
@@ -822,6 +828,8 @@ class CoachChatService {
           sessionId,
         );
       });
+      _tageslimitMerken(reply.dailyLimit, startedAt: begonnen);
+      return reply;
     } on CoachQuotaExceeded {
       rethrow;
     } on CoachChatException {
@@ -892,7 +900,6 @@ class CoachChatService {
     }
     final dailyLimit =
         map['daily_limit'] is num ? (map['daily_limit'] as num).toInt() : null;
-    _tageslimitMerken(dailyLimit);
     return CoachChatReply(
       reply: reply,
       refusal: map['refusal'] == true,
@@ -948,7 +955,6 @@ class CoachChatService {
     final meta = strom.meta;
     final dailyLimit =
         meta['daily_limit'] is num ? (meta['daily_limit'] as num).toInt() : null;
-    _tageslimitMerken(dailyLimit);
     return CoachChatReply(
       reply: geliefert,
       refusal: false,
@@ -1055,7 +1061,7 @@ class CoachChatService {
       }
       final dailyLimit =
           map['daily_limit'] is num ? (map['daily_limit'] as num).toInt() : null;
-      _tageslimitMerken(dailyLimit);
+      _tageslimitMerken(dailyLimit, startedAt: begonnen);
       return CoachRecipeReply(
         reply: reply,
         refusal: refusal,
@@ -1151,8 +1157,8 @@ class CoachChatService {
           'training_context': trainingContext.toJson(),
       },
       tags: _planTags,
-      parse: (payload) =>
-          _planFromPayload(payload, sessionId, discussion: discussion),
+      parse: (payload, startedAt) =>
+          _planFromPayload(payload, sessionId, startedAt, discussion: discussion),
       afterDeadline: (startedAt, authorization, verifyIdentity, lost) =>
           _planAfterDeadline(
             sessionId, wish, startedAt, authorization, verifyIdentity, lost,
@@ -1185,7 +1191,8 @@ class CoachChatService {
       relay: 'coach.workoutLog.relay',
       unknown: 'coach.workoutLog.unbekannt',
     ),
-    parse: (payload) => _workoutLogFromPayload(payload, sessionId),
+    parse: (payload, startedAt) =>
+        _workoutLogFromPayload(payload, sessionId, startedAt),
     afterDeadline: (startedAt, authorization, verifyIdentity, lost) =>
         _workoutLogAfterDeadline(
           sessionId, wish, startedAt, authorization, verifyIdentity, lost,
@@ -1209,7 +1216,7 @@ class CoachChatService {
         locale: _localeCode,
         body: body,
         tags: _planTags,
-        parse: (_) {},
+        parse: (_, _) {},
         afterDeadline: (_, _, _, _) async {},
       );
 
@@ -1225,7 +1232,7 @@ class CoachChatService {
     required String locale,
     required Map<String, Object?> Function() body,
     required _RequestTags tags,
-    required T Function(Map<dynamic, dynamic> payload) parse,
+    required T Function(Map<dynamic, dynamic> payload, DateTime startedAt) parse,
     required Future<T> Function(
       DateTime startedAt,
       String authorization,
@@ -1269,9 +1276,9 @@ class CoachChatService {
           if (done == null) {
             throw CoachChatException(_unreachableMessage);
           }
-          return parse(done);
+          return parse(done, startedAt);
         }
-        return parse(data is Map ? data : const <dynamic, dynamic>{});
+        return parse(data is Map ? data : const <dynamic, dynamic>{}, startedAt);
       });
       verifyIdentity();
       return result;
@@ -1364,7 +1371,8 @@ class CoachChatService {
 
   CoachPlanReply _planFromPayload(
     Map<dynamic, dynamic> payload,
-    String sessionId, {
+    String sessionId,
+    DateTime startedAt, {
     bool discussion = false,
   }) {
     final reply = payload['reply'] is String
@@ -1387,7 +1395,7 @@ class CoachChatService {
       throw error;
     }
     final dailyLimit = _planCount(payload['daily_limit'], minimum: 1);
-    _tageslimitMerken(dailyLimit);
+    _tageslimitMerken(dailyLimit, startedAt: startedAt);
     return CoachPlanReply(
       reply: reply,
       refusal: refusal,
@@ -1410,6 +1418,7 @@ class CoachChatService {
   CoachWorkoutLogReply _workoutLogFromPayload(
     Map<dynamic, dynamic> payload,
     String sessionId,
+    DateTime startedAt,
   ) {
     final reply = payload['reply'] is String
         ? (payload['reply'] as String).trim()
@@ -1432,7 +1441,7 @@ class CoachChatService {
     }
     // A prefilter refusal claims no slot and names neither count.
     final dailyLimit = _planCount(payload['daily_limit'], minimum: 1);
-    _tageslimitMerken(dailyLimit);
+    _tageslimitMerken(dailyLimit, startedAt: startedAt);
     return CoachWorkoutLogReply(
       reply: reply,
       refusal: refusal,
@@ -1644,8 +1653,10 @@ class CoachChatService {
         final planLimit = hit?.feature == PlanFeature.coach ? hit : null;
         final raw = map['daily_limit'];
         final limit = raw is num ? raw.toInt() : planLimit?.limit;
-        // The 429 is the second place the server names its own limit.
-        if (limit != null) _tageslimitMerken(limit);
+        // A 429 from a previous quota day cannot replace today's limit.
+        if (planLimit == null || planLimit.resetAt.isAfter(clock.now())) {
+          _tageslimitMerken(limit);
+        }
         return CoachQuotaExceeded(
           message: limit != null
               ? _l10n.coachErrorDailyLimitReached(

@@ -70,6 +70,34 @@ void main() {
     expect(_consentSheet, findsNothing);
   });
 
+  testWidgets('beim Kontowechsel gilt weder der spaete Serverstand noch '
+      'die Antwort aus dem alten Blatt', (tester) async {
+    final next = await aiTrustController();
+    final loading = await aiTrustController(
+      log: FakeAiTrustLog(rows: [grantedRecord()]),
+      loaded: false,
+    );
+    final asking = await aiTrustController();
+    final binding = AiTrustBinding();
+    final context = await _mount(
+      tester,
+      (app) => AiTrustScope(binding: binding, child: app),
+    );
+    binding.bind(loading);
+    final reading = ensureAiConsent(context);
+    binding.bind(asking);
+    final answer = Completer<bool>();
+    unawaited(asking.promptOnce(() => answer.future));
+    final waiting = ensureAiConsent(context);
+    await tester.pump();
+    expect(await reading, isFalse);
+    expect(_consentSheet, findsNothing);
+    await asking.grant();
+    binding.bind(next);
+    answer.complete(true);
+    expect(await waiting, isFalse);
+  });
+
   testWidgets('zwei Aufrufe teilen sich ein Blatt und eine Antwort', (
     tester,
   ) async {

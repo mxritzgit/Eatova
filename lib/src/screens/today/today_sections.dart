@@ -63,6 +63,7 @@ class TodayPickRow extends StatelessWidget {
         ? l10n.todayPickPlannedEyebrow(pick.slot.name)
         : l10n.todayPickEyebrow(pick.slot.name);
     final kcal = pick.kcal;
+    final protein = pick.proteinG;
     final left = pick.kcalLeftAfter;
     final radius = BorderRadius.circular(rCard);
     return MergeSemantics(
@@ -83,81 +84,78 @@ class TodayPickRow extends StatelessWidget {
               onTap: onTap,
               child: Padding(
                 padding: const EdgeInsets.all(12),
-                child: Row(
-                  children: <Widget>[
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(rThumb),
-                      child: SizedBox.square(
-                        dimension: 84,
-                        child: ExcludeSemantics(
-                          child: RecipePhoto(recipe: pick.recipe),
+                child: _TodayLead(
+                  badge: ClipRRect(
+                    borderRadius: BorderRadius.circular(rThumb),
+                    child: SizedBox.square(
+                      dimension: 84,
+                      child: ExcludeSemantics(
+                        child: RecipePhoto(recipe: pick.recipe),
+                      ),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        eyebrow.toUpperCase(),
+                        semanticsLabel: eyebrow,
+                        style: AppType.ui(
+                          12,
+                          weight: FontWeight.w700,
+                          color: t.accentText,
+                          letterSpacing: 12 * 0.06,
+                          height: todayLineHeight,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            eyebrow.toUpperCase(),
-                            semanticsLabel: eyebrow,
-                            style: AppType.ui(
-                              12,
-                              weight: FontWeight.w700,
-                              color: t.accentText,
-                              letterSpacing: 12 * 0.06,
-                              height: todayLineHeight,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            pick.recipe.displayTitle(l10n),
-                            key: const ValueKey('today-pick-title'),
-                            style: AppType.ui(
-                              16,
-                              weight: FontWeight.w700,
-                              color: t.ink,
-                              height: 1.25,
-                            ),
-                          ),
-                          if (kcal != null) ...<Widget>[
-                            const SizedBox(height: 4),
-                            Text(
-                              l10n.todayPickMeta(
-                                kcalThousands(kcal, l10n),
-                                pick.proteinG ?? 0,
-                              ),
-                              style: AppType.ui(
-                                13,
-                                color: t.ink2,
-                                height: todayLineHeight,
-                              ),
-                            ),
-                          ],
-                          if (left != null) ...<Widget>[
-                            const SizedBox(height: 4),
-                            Text(
-                              left >= 0
-                                  ? l10n.todayPickLeaves(
-                                      kcalThousands(left, l10n),
-                                    )
-                                  : l10n.todayPickOver(
-                                      kcalThousands(-left, l10n),
-                                    ),
-                              key: const ValueKey('today-pick-leaves'),
-                              style: AppType.ui(
-                                13,
-                                weight: FontWeight.w700,
-                                color: left >= 0 ? t.success : t.warning,
-                                height: todayLineHeight,
-                              ),
-                            ),
-                          ],
-                        ],
+                      const SizedBox(height: 4),
+                      Text(
+                        pick.recipe.displayTitle(l10n),
+                        key: const ValueKey('today-pick-title'),
+                        style: AppType.ui(
+                          16,
+                          weight: FontWeight.w700,
+                          color: t.ink,
+                          height: 1.25,
+                        ),
                       ),
-                    ),
-                  ],
+                      if (kcal != null) ...<Widget>[
+                        const SizedBox(height: 4),
+                        Text(
+                          protein == null
+                              ? '${kcalThousands(kcal, l10n)} ${l10n.commonKcalUnit}'
+                              : l10n.todayPickMeta(
+                                  kcalThousands(kcal, l10n),
+                                  protein,
+                                ),
+                          style: AppType.ui(
+                            13,
+                            color: t.ink2,
+                            height: todayLineHeight,
+                          ),
+                        ),
+                      ],
+                      if (left != null) ...<Widget>[
+                        const SizedBox(height: 4),
+                        Text(
+                          left >= 0
+                              ? l10n.todayPickLeaves(
+                                  kcalThousands(left, l10n),
+                                )
+                              : l10n.todayPickOver(
+                                  kcalThousands(-left, l10n),
+                                ),
+                          key: const ValueKey('today-pick-leaves'),
+                          style: AppType.ui(
+                            13,
+                            weight: FontWeight.w700,
+                            color: left >= 0 ? t.success : t.warning,
+                            height: todayLineHeight,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -314,7 +312,9 @@ class TodayMealsCard extends StatelessWidget {
               Divider(
                 height: 1,
                 thickness: 1,
-                indent: IconBadgeSize.lg.edge + kRowLeadingGap,
+                indent: listRowStacked(context)
+                    ? 0
+                    : IconBadgeSize.lg.edge + kRowLeadingGap,
                 endIndent: margin,
                 color: t.line,
               ),
@@ -398,68 +398,71 @@ class TodayMealRow extends StatelessWidget {
     final sub = Text(
       subtitle,
       key: ValueKey<String>('today-meal-sub-$name'),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      softWrap: false,
+      // Meal names are a preview. An empty slot's suggested calorie range
+      // needs the whole number, even when it takes a second line.
+      maxLines: slot.isEmpty ? null : 1,
+      overflow: slot.isEmpty ? TextOverflow.clip : TextOverflow.ellipsis,
+      softWrap: slot.isEmpty,
       style: AppType.ui(13, color: t.ink3, height: todayLineHeight),
     );
     return Padding(
       key: ValueKey<String>('today-meal-row-$name'),
       // 44 px tile + 2 x 12: the 68 px of a list row with a badge.
       padding: const EdgeInsets.symmetric(vertical: kSpace12),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // Tile, add button and gaps are fixed; the kcal moves under the
-          // subtitle when the name would otherwise get less than ~72 px.
-          final fixed =
-              44 +
-              kRowLeadingGap +
-              (onAdd == null ? 0 : 12 + IconButtonSize.compact.target);
-          final kcalWidth = kcal == null
-              ? 0.0
-              : _widthOf(kcalText, kcalStyle, context) + 12;
-          final inline = constraints.maxWidth - fixed - kcalWidth >= 72;
-          return Row(
-            children: <Widget>[
-              SlotIconTile(slot: slot.slot),
-              const SizedBox(width: kRowLeadingGap),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: label,
-                    ),
-                    const SizedBox(height: 2),
-                    sub,
-                    if (kcal != null && !inline) ...<Widget>[
-                      const SizedBox(height: 2),
-                      kcal,
-                    ],
-                  ],
-                ),
+      child: _TodayLead(
+        badge: SlotIconTile(slot: slot.slot),
+        trailingGap: kSpace12,
+        trailing: onAdd == null
+            ? null
+            : AppIconButton(
+                key: ValueKey<String>('today-meal-add-$name'),
+                semanticLabel: l10n.foodSlotAddLabel(slot.slot.label(l10n)),
+                onTap: onAdd,
+                tone: accent ? IconButtonTone.primary : IconButtonTone.accent,
+                size: IconButtonSize.compact,
+                child: const TodayGlyphIcon(TodayGlyph.plus),
               ),
-              if (kcal != null && inline) ...<Widget>[
-                const SizedBox(width: 12),
-                kcal,
-              ],
-              if (onAdd != null) ...<Widget>[
-                const SizedBox(width: 12),
-                // The next open main meal's "+" is the page's lit action.
-                AppIconButton(
-                  key: ValueKey<String>('today-meal-add-$name'),
-                  semanticLabel: l10n.foodSlotAddLabel(slot.slot.label(l10n)),
-                  onTap: onAdd,
-                  tone: accent ? IconButtonTone.primary : IconButtonTone.accent,
-                  size: IconButtonSize.compact,
-                  child: const TodayGlyphIcon(TodayGlyph.plus),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // Move kcal under the subtitle when the label would be squeezed.
+            final kcalWidth = kcal == null
+                ? 0.0
+                : _widthOf(kcalText, kcalStyle, context) + 12;
+            final inline =
+                !listRowStacked(context) &&
+                constraints.maxWidth - kcalWidth >= 72;
+            return Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: label,
+                      ),
+                      const SizedBox(height: 2),
+                      sub,
+                      if (kcal != null && !inline) ...<Widget>[
+                        const SizedBox(height: 2),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: kcal,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
+                if (kcal != null && inline) ...<Widget>[
+                  const SizedBox(width: 12),
+                  kcal,
+                ],
               ],
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -637,7 +640,7 @@ class TodayStepsRow extends StatelessWidget {
       formatThousands(count, l10n.localeName),
       formatThousands(target, l10n.localeName),
     );
-    return _ActivityLead(
+    return _TodayLead(
       key: const ValueKey('today-steps-card'),
       badge: _ActivityBadge(glyph: TodayGlyph.pulse, color: t.activity),
       child: Column(
@@ -692,8 +695,10 @@ class TodayStepsRow extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Semantics(
-            label: l10n.todaySemanticsStepsProgress,
-            value: reached
+            label: target > 0 ? l10n.todaySemanticsStepsProgress : null,
+            value: target == 0
+                ? null
+                : reached
                 ? '$semanticValue, ${l10n.todayStepsGoalReached}'
                 : semanticValue,
             child: ExcludeSemantics(
@@ -723,19 +728,21 @@ class TodayStepsRow extends StatelessWidget {
 
 /// A row's badge and its content side by side; from about 1.6x text the
 /// badge stands above the content, which keeps the full width, as in a
-/// [ListRow] ([listRowStacked]). [trailing] (a chevron) ends the badge's
+/// [ListRow] ([listRowStacked]). [trailing] ends the badge's
 /// line then.
-class _ActivityLead extends StatelessWidget {
-  const _ActivityLead({
+class _TodayLead extends StatelessWidget {
+  const _TodayLead({
     super.key,
     required this.badge,
     required this.child,
     this.trailing,
+    this.trailingGap = 6,
     this.alignTop = false,
   });
 
   final Widget badge, child;
   final Widget? trailing;
+  final double trailingGap;
 
   /// The badge at the content's top rather than its centre.
   final bool alignTop;
@@ -761,7 +768,7 @@ class _ActivityLead extends StatelessWidget {
         const SizedBox(width: kRowLeadingGap),
         Expanded(child: child),
         if (trailing case final trailing?) ...<Widget>[
-          const SizedBox(width: 6),
+          SizedBox(width: trailingGap),
           trailing,
         ],
       ],
@@ -806,7 +813,7 @@ class _HealthMissingRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.t;
     final l10n = context.l10n;
-    return _ActivityLead(
+    return _TodayLead(
       key: const ValueKey('today-health-connect-missing'),
       alignTop: true,
       badge: _ActivityBadge(glyph: TodayGlyph.pulse, color: t.activity),
@@ -846,7 +853,7 @@ class _WorkoutRow extends StatelessWidget {
           key: const ValueKey('today-workout-row'),
           onTap: onTap,
           child: _ActivityRowPadding(
-            child: _ActivityLead(
+            child: _TodayLead(
               badge: const _ActivityBadge(glyph: TodayGlyph.dumbbell),
               trailing: onTap == null
                   ? null

@@ -222,6 +222,7 @@ void main() {
       );
 
       expect(find.text(deL10n.exportNothingLoaded), findsOneWidget);
+      expect(find.text(deL10n.exportSummary(0, 0)), findsOneWidget);
       expect(find.text(deL10n.exportSheetFullSubtitle), findsNothing);
     });
 
@@ -241,6 +242,8 @@ void main() {
         expect(find.text(deL10n.exportSheetFullSubtitle), findsNothing);
         expect(find.text(deL10n.exportNothingLoaded), findsNothing);
         expect(find.text(deL10n.exportSheetErrorSubtitle), findsOneWidget);
+        final loaded = DataExportService.alleExportTabellen.length - 1;
+        expect(find.text(deL10n.exportSummary(loaded, 0)), findsOneWidget);
       },
     );
   });

@@ -430,10 +430,11 @@ class _CookingModeScreenState extends State<CookingModeScreen>
   }
 
   void _leave(bool eaten) {
+    if (_leaving) return;
     setState(() => _leaving = true);
     // PopScope must rebuild before the programmatic pop.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) Navigator.of(context).pop(eaten);
+      if (mounted) finishOwnRoute(context, eaten);
     });
   }
 
@@ -481,9 +482,9 @@ class _CookingModeScreenState extends State<CookingModeScreen>
         if (entry.value.step != _page) entry,
     ];
     return PopScope(
-      canPop: _leaving || _running == 0,
+      canPop: _leaving || (!_eating && _running == 0),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) unawaited(_confirmLeave());
+        if (!didPop && !_eating && !_leaving) unawaited(_confirmLeave());
       },
       child: Scaffold(
         backgroundColor: t.bg,
@@ -506,7 +507,9 @@ class _CookingModeScreenState extends State<CookingModeScreen>
                         key: const ValueKey('cooking-close'),
                         icon: AppIcons.close,
                         semanticLabel: l.cookingModeLeave,
-                        onTap: () => Navigator.of(context).maybePop(),
+                        onTap: _eating || _leaving
+                            ? null
+                            : () => Navigator.of(context).maybePop(),
                       ),
                       const SizedBox(width: kSpace8),
                       Expanded(
@@ -532,7 +535,7 @@ class _CookingModeScreenState extends State<CookingModeScreen>
                           key: const ValueKey('cooking-ingredients'),
                           icon: AppIcons.shoppingBasket,
                           semanticLabel: l.cookingModeShowIngredients,
-                          onTap: _showIngredients,
+                          onTap: _eating || _leaving ? null : _showIngredients,
                         ),
                     ],
                   ),
@@ -544,24 +547,33 @@ class _CookingModeScreenState extends State<CookingModeScreen>
                 if (elsewhere.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final MapEntry(key: slot, value: timer)
-                            in elsewhere)
-                          SoftPillButton(
-                            key: ValueKey('cooking-timer-elsewhere-$slot'),
-                            icon: timer.up
-                                ? AppIcons.notificationsActive
-                                : AppIcons.timer,
-                            label: l.cookingTimerOtherStep(
-                              timer.step + 1,
-                              timer.up ? l.cookingTimerUp : _clockOf(timer),
-                            ),
-                            onTap: () => _go(timer.step),
-                          ),
-                      ],
+                    // A long list of active timers must leave room to cook.
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.sizeOf(context).height * 0.2,
+                      ),
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final MapEntry(key: slot, value: timer)
+                                in elsewhere)
+                              SoftPillButton(
+                                key: ValueKey('cooking-timer-elsewhere-$slot'),
+                                icon: timer.up
+                                    ? AppIcons.notificationsActive
+                                    : AppIcons.timer,
+                                label: l.cookingTimerOtherStep(
+                                  timer.step + 1,
+                                  timer.up ? l.cookingTimerUp : _clockOf(timer),
+                                ),
+                                onTap: () => _go(timer.step),
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 Expanded(
@@ -726,21 +738,35 @@ class _StepProgress extends StatelessWidget {
     final t = context.t;
     // The heading names the step; the bar only shows it.
     return ExcludeSemantics(
-      child: Row(
-        children: [
-          for (var i = 0; i < count; i++) ...[
-            if (i > 0) const SizedBox(width: 4),
-            Expanded(
-              child: Container(
-                height: 4,
-                decoration: BoxDecoration(
-                  color: i <= page ? t.accent : t.tile,
-                  borderRadius: BorderRadius.circular(rPill),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // A segment needs at least as much width as its 4 px gap.
+          if (count * 8 - 4 > constraints.maxWidth) {
+            return LinearProgressIndicator(
+              value: (page + 1) / count,
+              color: t.accent,
+              backgroundColor: t.tile,
+              borderRadius: BorderRadius.circular(rPill),
+              minHeight: 4,
+            );
+          }
+          return Row(
+            children: [
+              for (var i = 0; i < count; i++) ...[
+                if (i > 0) const SizedBox(width: 4),
+                Expanded(
+                  child: Container(
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: i <= page ? t.accent : t.tile,
+                      borderRadius: BorderRadius.circular(rPill),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ],
-        ],
+              ],
+            ],
+          );
+        },
       ),
     );
   }

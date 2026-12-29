@@ -136,10 +136,15 @@ String encodeAnalyzeMealBody(MealAnalysisRequest request) =>
 /// 2xx body's `rateLimit.userDay` (docs/PREMIUM.md 4.5). The photo scan and
 /// Describe share it.
 class MealAnalysisUsage {
-  const MealAnalysisUsage({required this.limit, required this.remaining});
+  const MealAnalysisUsage({
+    required this.limit,
+    required this.remaining,
+    this.resetAt,
+  });
 
   final int limit;
   final int remaining;
+  final DateTime? resetAt;
 
   /// Today's analyses, this one included.
   int get used => limit - remaining;
@@ -158,7 +163,12 @@ class MealAnalysisUsage {
         remaining > limit) {
       return null;
     }
-    return MealAnalysisUsage(limit: limit, remaining: remaining);
+    final reset = day['resetAt'];
+    return MealAnalysisUsage(
+      limit: limit,
+      remaining: remaining,
+      resetAt: reset is String ? DateTime.tryParse(reset)?.toUtc() : null,
+    );
   }
 }
 

@@ -187,7 +187,9 @@ class _RecipeSearchCapsule extends StatelessWidget {
                         contentPadding: const EdgeInsets.symmetric(
                           vertical: 14,
                         ),
-                        hintText: l10n.recipesSearchPlaceholder,
+                        hintText: narrowWithLargeText(context)
+                            ? l10n.foodSearchButtonTooltip
+                            : l10n.recipesSearchPlaceholder,
                         // ink2, not the design's ink3: ink3 misses 4.5:1 on
                         // the field capsule.
                         hintStyle: AppType.ui(16, color: t.ink2),

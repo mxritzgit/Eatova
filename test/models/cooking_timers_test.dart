@@ -21,6 +21,10 @@ void main() {
       '1 Stunde und 15 Minuten garen': [_h + _m * 15],
       '1,5 Stunden quellen lassen': [_m * 90],
       '1½ Stunden ruhen lassen': [_m * 90],
+      '1/2 Stunde ruhen lassen': [_m * 30],
+      '1 1/2 Stunden ruhen lassen': [_m * 90],
+      '1 / 4 bis 1/2 Stunde ziehen lassen': [_m * 15],
+      '1/0 hour, then bake for 5 minutes.': [_m * 5],
       '45 Sekunden pürieren': [_s * 45],
       'eine halbe Stunde marinieren': [_m * 30],
       '4–5 Minuten pro Seite braten, dann 3 Minuten ruhen lassen.': [
@@ -48,6 +52,7 @@ void main() {
       'Ein paar Minuten ruhen lassen.': [],
       'Cook for a few minutes.': [],
       '24 Stunden marinieren.': [],
+      '${'9' * 400} Stunden 10 Minuten. Dann 3 Minuten braten.': [_m * 3],
       'Um 1:30 Uhr anbraten.': [],
       'Bei 180 °C mit 2 EL Öl.': [],
       'Add 2 mini peppers and 2 heads of garlic.': [],

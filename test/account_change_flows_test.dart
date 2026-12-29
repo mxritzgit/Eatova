@@ -266,21 +266,24 @@ void main() {
       );
     });
 
-    testWidgets('ein zu kurzes Passwort blockt VOR dem Aufruf', (tester) async {
+    testWidgets('zu kurzes oder unverändertes Passwort verbraucht keinen Code',
+        (tester) async {
       // Same minimum as auth_screen.dart / auth_code_screen.dart: 8 chars.
       final repo = baueRepo();
       await oeffnePasswortSchritt2(tester, repo);
 
       await schreibe(tester, 'password-change-code', '12345678');
-      await schreibe(tester, 'password-change-new', 'kurz');
-      await schreibe(tester, 'password-change-repeat', 'kurz');
-      await tippe(tester, find.text('Passwort jetzt ändern'));
-
-      expect(repo.passwordUpdates, isEmpty);
-      expect(
-        find.text('Das Passwort braucht mindestens 8 Zeichen.'),
-        findsOneWidget,
-      );
+      for (final (password, message) in [
+        ('kurz', 'Das Passwort braucht mindestens 8 Zeichen.'),
+        ('CurrentPassword99', deL10n.settingsAccountPasswordSameAsOld),
+      ]) {
+        await schreibe(tester, 'password-change-new', password);
+        await schreibe(tester, 'password-change-repeat', password);
+        await tippe(tester, find.text('Passwort jetzt ändern'));
+        expect(repo.usedNonces, isEmpty, reason: message);
+        expect(repo.passwordUpdates, isEmpty, reason: message);
+        expect(find.text(message), findsOneWidget);
+      }
     });
 
     testWidgets('ein Code mit weniger als 8 Ziffern blockt VOR dem Aufruf',
@@ -319,6 +322,9 @@ void main() {
       expect(find.text('Code wird angefordert…'), findsOneWidget);
       expect(find.text('Code anfordern'), findsNothing);
 
+      // Leaving here used to lose the code already being sent.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       repo.freigeben();
       await tester.pumpAndSettle();
 

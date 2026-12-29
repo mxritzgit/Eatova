@@ -705,6 +705,21 @@ class _ProfileWeightInputSheetState extends State<_ProfileWeightInputSheet> {
     return at.isAfter(now) ? now : at;
   }
 
+  // Show the exact minute that will be saved. A past day is never "now",
+  // and a future time today is clamped just as it is in the store.
+  void _setWhen(DateTime day, TimeOfDay? time) {
+    final now = clock.now();
+    final current = TimeOfDay.fromDateTime(now);
+    final today = DateUtils.isSameDay(day, now);
+    setState(() {
+      _day = day;
+      _time = today
+          ? (time != null && time.isAfter(current) ? current : time)
+          : time ?? current;
+      _whenChanged = true;
+    });
+  }
+
   /// A year back, or the edited weigh-in's day if that is older.
   DateTime get _firstDate {
     final bound = DateUtils.dateOnly(clock.now().subtract(kWeighInMaxBackdate));
@@ -718,7 +733,8 @@ class _ProfileWeightInputSheetState extends State<_ProfileWeightInputSheet> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _field ??= TextEditingController(
-      text: formatKgDe(widget.initial, context.l10n),
+      // Editing only the date must keep both stored decimal places.
+      text: formatDecimalInput(widget.initial, context.l10n),
     )..addListener(_onChanged);
   }
 
@@ -775,7 +791,7 @@ class _ProfileWeightInputSheetState extends State<_ProfileWeightInputSheet> {
     if (!mounted) return;
     setState(() => _saving = false);
     if (!saved) return;
-    Navigator.pop(context, v);
+    finishOwnRoute(context, v);
   }
 
   /// Deletes the edited weigh-in; the store's snack offers the undo.
@@ -787,7 +803,7 @@ class _ProfileWeightInputSheetState extends State<_ProfileWeightInputSheet> {
     final deleted = await tryPersistChange(context, () => actions.delete(id));
     if (!mounted) return;
     setState(() => _saving = false);
-    if (deleted) Navigator.pop(context);
+    if (deleted) finishOwnRoute(context);
   }
 
   @override
@@ -881,14 +897,8 @@ class _ProfileWeightInputSheetState extends State<_ProfileWeightInputSheet> {
                 day: _day,
                 time: _time,
                 firstDate: _firstDate,
-                onDay: (day) => setState(() {
-                  _day = day;
-                  _whenChanged = true;
-                }),
-                onTime: (time) => setState(() {
-                  _time = time;
-                  _whenChanged = true;
-                }),
+                onDay: (day) => _setWhen(day, _time),
+                onTime: (time) => _setWhen(_day, time),
               ),
             ],
             const SizedBox(height: 16),

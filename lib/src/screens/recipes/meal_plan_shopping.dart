@@ -641,6 +641,20 @@ class _PantryToggle extends StatelessWidget {
   }
 }
 
+String _emptyRecipesNote(
+  List<ShoppingEmptyRecipe> recipes,
+  AppLocalizations l, {
+  bool spoken = false,
+}) {
+  final weekday = spoken
+      ? DateFormat.EEEE(l.localeName).format
+      : (DateTime day) => todayWeekdayShort(day, l);
+  final names = recipes.map(
+    (r) => '${r.title} (${weekday(DateTime.parse(r.day))})',
+  );
+  return l.mealPlanNoIngredientsNote(recipes.length, names.join(', '));
+}
+
 /// Planned recipes without an ingredient list, named once under the rows
 /// with their weekday: the app's own note on the paper, not a printed line.
 /// A screen reader hears the full weekday.
@@ -659,14 +673,10 @@ class _EmptyRecipesNote extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    String names(String Function(DateTime day) weekday) => recipes
-        .map((r) => '${r.title} (${weekday(DateTime.parse(r.day))})')
-        .join(', ');
-    final full = DateFormat.EEEE(l.localeName);
     // A node of its own, so a screen reader stops on the note.
     return Semantics(
       container: true,
-      label: l.mealPlanNoIngredientsNote(recipes.length, names(full.format)),
+      label: _emptyRecipesNote(recipes, l, spoken: true),
       excludeSemantics: true,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -675,13 +685,7 @@ class _EmptyRecipesNote extends StatelessWidget {
           _kReceiptInset,
           0,
         ),
-        child: SignalNote(
-          l.mealPlanNoIngredientsNote(
-            recipes.length,
-            names((day) => todayWeekdayShort(day, l)),
-          ),
-          boxed: true,
-        ),
+        child: SignalNote(_emptyRecipesNote(recipes, l), boxed: true),
       ),
     );
   }
@@ -840,7 +844,7 @@ class _ReceiptHeader extends StatelessWidget {
   }
 }
 
-/// The totals under the double rule, stamped once everything is bought.
+/// The totals under the double rule.
 class _ReceiptTotals extends StatelessWidget {
   const _ReceiptTotals({required this.done, required this.total});
 
@@ -850,7 +854,6 @@ class _ReceiptTotals extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final t = context.t;
-    final complete = total > 0 && done == total;
     Widget row(String label, String value, {required bool strong}) =>
         _LeaderLine(
           label: label.toUpperCase(),
@@ -870,57 +873,21 @@ class _ReceiptTotals extends StatelessWidget {
           ),
           leaderColor: t.inkFaint,
         );
-    final motion = motionDuration(context, kMotionEnter * 2);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: _kReceiptInset),
-      child: Stack(
-        clipBehavior: Clip.none,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              row(l.mealPlanReceiptItems, '$total', strong: false),
-              const SizedBox(height: 2),
-              row(l.mealPlanReceiptOpen, '${total - done}', strong: true),
-            ],
-          ),
-          // The progress above already announces the done state.
-          Positioned.fill(
-            child: ExcludeSemantics(
-              child: IgnorePointer(
-                child: Align(
-                  alignment: const Alignment(.45, 0),
-                  child: AnimatedOpacity(
-                    duration: motion,
-                    curve: kMotionCurve,
-                    opacity: complete ? 1 : 0,
-                    child: AnimatedScale(
-                      duration: motion,
-                      curve: Curves.easeOutBack,
-                      scale: complete ? 1 : 1.6,
-                      child: Transform.rotate(
-                        angle: -.14,
-                        child: _ReceiptStamp(
-                          key: complete
-                              ? const ValueKey('shopping-receipt-stamp')
-                              : null,
-                          text: l.mealPlanReceiptStamp,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          row(l.mealPlanReceiptItems, '$total', strong: false),
+          const SizedBox(height: 2),
+          row(l.mealPlanReceiptOpen, '${total - done}', strong: true),
         ],
       ),
     );
   }
 }
 
-/// A rubber stamp: framed capitals in the success tone on a paper backing,
-/// so the totals under it stay calm.
+/// A rubber stamp in the success tone on a paper backing.
 class _ReceiptStamp extends StatelessWidget {
   const _ReceiptStamp({super.key, required this.text});
 
@@ -958,14 +925,16 @@ class _ReceiptStamp extends StatelessWidget {
 
 /// The closing line and a decorative barcode drawn from the week.
 class _ReceiptFooter extends StatelessWidget {
-  const _ReceiptFooter({required this.seed});
+  const _ReceiptFooter({required this.seed, required this.complete});
 
   final String seed;
+  final bool complete;
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final t = context.t;
+    final motion = motionDuration(context, kMotionEnter * 2);
     return Padding(
       padding: const EdgeInsets.fromLTRB(_kReceiptInset, 22, _kReceiptInset, 20),
       child: Column(
@@ -976,11 +945,41 @@ class _ReceiptFooter extends StatelessWidget {
             textAlign: TextAlign.center,
             style: AppType.receipt(12.5, color: t.ink2, letterSpacing: .4),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 20),
+          // Stamp the decorative barcode. The totals must stay readable
+          // even when the stamp spans almost the full paper width.
           ExcludeSemantics(
-            child: CustomPaint(
-              size: const Size(176, 34),
-              painter: _BarcodePainter(t.ink2, seed),
+            child: Stack(
+              alignment: Alignment.center,
+              clipBehavior: Clip.none,
+              children: [
+                CustomPaint(
+                  size: const Size(176, 34),
+                  painter: _BarcodePainter(t.ink2, seed),
+                ),
+                AnimatedOpacity(
+                  duration: motion,
+                  curve: kMotionCurve,
+                  opacity: complete ? 1 : 0,
+                  child: AnimatedScale(
+                    duration: motion,
+                    curve: Curves.easeOutBack,
+                    scale: complete ? 1 : .85,
+                    child: Transform.rotate(
+                      angle: -.14,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: _ReceiptStamp(
+                          key: complete
+                              ? const ValueKey('shopping-receipt-stamp')
+                              : null,
+                          text: l.mealPlanReceiptStamp,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -1033,15 +1032,26 @@ String shoppingReceiptText(
   required AppLocalizations l,
 }) {
   String line(ShoppingRow row) {
+    final mark = row.isChecked(checks) ? '✓' : '-';
+    // A total would omit the unconverted shares. Keep the day and the
+    // recipe's serving basis with each amount, like the receipt's detail.
+    if (row.hasUnscaled) {
+      final details = _receiptDetail(row, l)!.map((entry) => entry.spoken);
+      return '$mark ${row.label} – ${details.join(' · ')}';
+    }
     final amount = _receiptAmount(row, l);
     final item = amount == null ? row.label : '$amount ${row.label}';
-    return '${row.isChecked(checks) ? '✓' : '-'} $item';
+    return '$mark $item';
   }
 
   return [
     '${l.mealPlanShopping} · ${l.mealPlanReceiptMeta(week, meals)}',
     if (receipt.rows.isNotEmpty) '',
     for (final row in receipt.rows) line(row),
+    if (receipt.emptyRecipes.isNotEmpty) ...[
+      '',
+      _emptyRecipesNote(receipt.emptyRecipes, l),
+    ],
     if (receipt.pantry.isNotEmpty) ...[
       '',
       l.mealPlanPantryTitle,
@@ -1053,6 +1063,8 @@ String shoppingReceiptText(
 /// A row's amounts and its unparsed ones as the receipt prints them: "550 g",
 /// "2 EL + 1 TL", "300 g + 1 Handvoll"; null when it has none.
 String? _receiptAmount(ShoppingRow row, AppLocalizations l) {
+  // The detail includes every share. A partial sum would look like the total.
+  if (row.hasUnscaled) return null;
   final cloves = _namesCloves(row.label);
   final pieces = [
     for (final amount in row.total) _amountText(amount, l, cloves: cloves),
@@ -1078,9 +1090,16 @@ String _amountText(
       amount.unit == ShoppingUnit.mass || amount.unit == ShoppingUnit.volume;
   final large = metric && amount.high >= 999.5;
   String number(double value) {
-    if (!metric) return _countNumber(value, locale);
-    if (large) return NumberFormat('0.##', locale).format(value / 1000);
-    return NumberFormat(value >= 10 ? '0' : '0.#', locale).format(value);
+    final shown = large ? value / 1000 : value;
+    final text = !metric
+        ? _countNumber(value, locale)
+        : large
+        ? NumberFormat('0.##', locale).format(shown)
+        : NumberFormat(value >= 10 ? '0' : '0.#', locale).format(value);
+    // A small positive share (e.g. saffron) must not read as zero.
+    return value > 0 && text == '0'
+        ? NumberFormat('0.#########', locale).format(shown)
+        : text;
   }
 
   final value = amount.isRange
@@ -1173,15 +1192,17 @@ class _DetailEntry {
 /// planned amount.
 List<_DetailEntry>? _receiptDetail(ShoppingRow row, AppLocalizations l) {
   if (!row.showsDetail) return null;
-  final meals = <String, List<ShoppingUse>>{};
+  // A weighed share and the original free text of the same dish must not
+  // read as a sum under one serving label.
+  final meals = <(String, bool), List<ShoppingUse>>{};
   for (final use in row.uses) {
-    (meals[use.planId] ??= []).add(use);
+    (meals[(use.planId, use.unscaled)] ??= []).add(use);
   }
   // Two lines of one recipe: the amount already says it all.
   if (meals.length < 2 && !row.hasUnscaled) return null;
-  final perDay = <String, int>{};
+  final perDay = <String, Set<String>>{};
   for (final uses in meals.values) {
-    perDay.update(uses.first.day, (n) => n + 1, ifAbsent: () => 1);
+    (perDay[uses.first.day] ??= {}).add(uses.first.planId);
   }
   final fullDay = DateFormat.EEEE(l.localeName);
   final cloves = _namesCloves(row.label);
@@ -1192,7 +1213,7 @@ List<_DetailEntry>? _receiptDetail(ShoppingRow row, AppLocalizations l) {
         l,
         fullDay: fullDay,
         cloves: cloves,
-        slot: perDay[uses.first.day]! > 1,
+        slot: perDay[uses.first.day]!.length > 1,
       ),
   ];
 }

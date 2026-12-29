@@ -181,15 +181,18 @@ class _PlanHero extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.end,
                     spacing: 8,
                     children: <Widget>[
-                      CountingText(
-                        value: targets.kcal.toDouble(),
-                        from: countFrom.toDouble(),
-                        format: (v) =>
-                            formatThousands(v.round(), l10n.localeName),
-                        textKey: const ValueKey('onboarding-summary-kcal'),
-                        maxLines: 1,
-                        textScaler: numberScaler,
-                        style: AppType.display(60, color: t.ink, height: 1),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: CountingText(
+                          value: targets.kcal.toDouble(),
+                          from: countFrom.toDouble(),
+                          format: (v) =>
+                              formatThousands(v.round(), l10n.localeName),
+                          textKey: const ValueKey('onboarding-summary-kcal'),
+                          maxLines: 1,
+                          textScaler: numberScaler,
+                          style: AppType.display(60, color: t.ink, height: 1),
+                        ),
                       ),
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),

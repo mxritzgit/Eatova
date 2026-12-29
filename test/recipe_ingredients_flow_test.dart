@@ -242,6 +242,11 @@ void main() {
       );
       await tap(tester, 'recipe-detail-edit');
       expect(find.byKey(const ValueKey('ingredient-edit-0')), findsOneWidget);
+      await enter(tester, 'recipe-portion-field', '');
+      await tap(tester, 'recipe-create-structured');
+      await tap(tester, 'recipe-create-structured');
+      final portions = find.byKey(const ValueKey('recipe-portion-field'));
+      expect(tester.widget<TextField>(portions).controller!.text, '4');
       await enter(tester, 'recipe-create-name', 'Edited batch');
       await tap(tester, 'recipe-create-save');
       expect(saved!.slug, recipe.slug);

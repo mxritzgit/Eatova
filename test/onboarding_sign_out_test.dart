@@ -3,6 +3,7 @@
 // header now offers "Abmelden" in a quiet overflow menu, behind a decision
 // card, through the shell's coordinated sign-out and its account cleanup.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -22,6 +23,7 @@ import 'package:eatova/src/services/recipe_image_store.dart';
 
 import 'support/fixlauf_a_helpers.dart' show StummerFotoStore;
 import 'support/harness.dart';
+import 'support/onboarding_harness.dart';
 
 const _user = 'user-onboarding-sign-out';
 
@@ -104,15 +106,40 @@ void main() {
       expect(signOuts, [1]);
     });
 
-    testWidgets('auf jedem Schritt erreichbar, auch nach Weiter',
+    testWidgets('a confirmed sign-out locks activation until cleanup returns',
         (tester) async {
-      await pumpScreen(tester);
-      await tester.tap(find.byKey(const ValueKey('onboarding-goal-lose')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('onboarding-next')));
-      await tester.pumpAndSettle();
+      final cleanup = Completer<void>();
+      final saved = <UserProfile>[];
+      pinPhoneViewport(tester);
+      await pumpLocalized(
+        tester,
+        OnboardingScreen(
+          firstName: 'Alex',
+          initialProfile: const UserProfile(),
+          onComplete: saved.add,
+          onSignOut: () => cleanup.future,
+        ),
+        scaffold: false,
+        safeArea: false,
+        settle: true,
+      );
+      await goToOnboarding(tester, 'summary');
       expect(find.byKey(const ValueKey('onboarding-back')), findsOneWidget);
       expect(find.byKey(const ValueKey('onboarding-menu')), findsOneWidget);
+      await _openSignOut(tester);
+      await tester.tap(find.byKey(const ValueKey('onboarding-sign-out-confirm')));
+      await _frames(tester);
+      final finish = find.byKey(const ValueKey('onboarding-finish'));
+      await tester.tap(finish, warnIfMissed: false);
+      await tester.pump();
+      expect(saved, isEmpty);
+
+      // If the shell still shows this account, sign-out did not complete.
+      cleanup.complete();
+      await tester.pumpAndSettle();
+      await tester.tap(finish);
+      await tester.pumpAndSettle();
+      expect(saved, hasLength(1));
     });
 
     testWidgets('ohne Abmelde-Weg gibt es kein Menue', (tester) async {

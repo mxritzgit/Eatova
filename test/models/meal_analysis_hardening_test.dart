@@ -185,6 +185,33 @@ void main() {
       }
     });
 
+    test('ungueltige Scanwerte werden nicht zu positiven Messungen', () {
+      for (final raw in [-120, '-120 kcal', double.infinity]) {
+        final meal = MealAnalysisResult.fromEdgeFunction({
+          'mealName': 'Bowl',
+          'caloriesKcal': raw,
+          'estimatedGrams': '-50 g',
+          'kcalPer100G': '-70',
+          'items': [
+            {
+              'name': 'Reis',
+              'grams': 'ca. 40 g',
+              'caloriesKcal': '62,6 kcal',
+              'proteinG': '-1 g',
+              'fatG': 42,
+              'carbsG': '11,2 g',
+            },
+          ],
+        });
+        expect(meal.caloriesKcal, 63, reason: 'Summe statt $raw');
+        expect(meal.estimatedGrams, 40);
+        expect(meal.kcalPer100G, 157.5);
+        expect(meal.items.single.proteinG, isNull);
+        expect(meal.items.single.fatG, isNull);
+        expect(meal.items.single.carbsG, 11.2);
+      }
+    });
+
     test('caloriesKcal: 0 wird aus Dichte und Gramm hergeleitet', () {
       final r = MealAnalysisResult.fromEdgeFunction(<String, dynamic>{
         'mealName': 'Nudeln',
@@ -540,6 +567,14 @@ void main() {
       expect(r.carbs, '-');
       expect(r.fat, '6,6 g', reason: 'ein plausibler Wert bleibt gerechnet');
       expect(r.caloriesKcal, 198);
+      final text = MealAnalysisResult.fromOpenFoodFacts({
+        'serving_size': '-50 g',
+        'nutriments': {'energy-kcal_100g': '-60 kcal', 'fat_100g': '-4 g'},
+      }, '121');
+      expect(text.estimatedGrams, 100);
+      expect(text.caloriesKcal, 0);
+      expect(text.explicitZeroKcal, isFalse);
+      expect(text.fat, '-');
     });
   });
 
@@ -604,6 +639,16 @@ void main() {
       expect(r.protein, '35 g');
       expect(r.fat, '12 g');
       expect(r.caloriesKcal, 380);
+    });
+
+    test('gleichnamiger Ersatz mit anderen Kalorien verliert alte Makros', () {
+      final result = salat.adjustedToItems([
+        salat.items.first,
+        const MealComponent(name: 'Haehnchen', grams: 150, caloriesKcal: 180),
+      ]);
+      expect(result.caloriesKcal, 240);
+      expect(result.protein, '-');
+      expect(result.fat, '-');
     });
 
     test('einheitliche Umskalierung aller Posten skaliert die Makros mit', () {
@@ -856,6 +901,16 @@ void main() {
         'explanation': 'Etwa 120 g Nudeln mit 80 g Sauce.',
       });
       expect(r.estimatedGrams, 150, reason: 'unbekannt heisst Default-Portion');
+    });
+
+    test('auch kleine oder gebrochene Mengen zaehlen als Grammangabe', () {
+      for (final text in ['120 g Reis, 5 g Salz', '0,49 g Salz', '-20 g']) {
+        final result = MealAnalysisResult.fromEdgeFunction({
+          'mealName': 'Mahlzeit',
+          'explanation': text,
+        });
+        expect(result.estimatedGrams, 150, reason: text);
+      }
     });
 
     test('genau eine Grammangabe zaehlt weiterhin', () {

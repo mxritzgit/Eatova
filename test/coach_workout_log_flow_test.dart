@@ -1056,6 +1056,7 @@ void main() {
     ('', '/log ', 5),
     // A bare or partial command is replaced, like "/recipe ".
     ('/re', '/log ', 5),
+    ('/plan Kniebeugen', '/log Kniebeugen', 5),
     (
       'was esse ich nach dem Beintag?',
       '/log was esse ich nach dem Beintag?',
@@ -1141,23 +1142,25 @@ void main() {
       final native = _Native()..install();
       final coach = _LogCoach.create();
       await _mount(tester, coach);
+      await tester.enterText(_input, 'Beintag');
+      await tester.pump();
       await _tapMic(tester);
       native.partial('gestern Kniebeugen');
       await tester.pump();
-      expect(_text(tester), 'gestern Kniebeugen');
+      expect(_text(tester), 'Beintag gestern Kniebeugen');
 
       final chip = find.byKey(const ValueKey('coach-try-log'));
       await tester.ensureVisible(chip);
       await tester.tap(chip);
       await _frames(tester);
-      expect(_text(tester), '/log gestern Kniebeugen');
+      expect(_text(tester), '/log Beintag gestern Kniebeugen');
 
       native.partial('gestern Kniebeugen 2x8');
       await tester.pump();
-      expect(_text(tester), '/log gestern Kniebeugen 2x8');
+      expect(_text(tester), '/log Beintag gestern Kniebeugen 2x8');
       native.finish('gestern Kniebeugen 2x8 mit 100 kg');
       await _frames(tester);
-      expect(_text(tester), '/log gestern Kniebeugen 2x8 mit 100 kg');
+      expect(_text(tester), '/log Beintag gestern Kniebeugen 2x8 mit 100 kg');
       expect(coach.calls, isEmpty);
     });
   });

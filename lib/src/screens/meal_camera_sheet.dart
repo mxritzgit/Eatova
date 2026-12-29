@@ -157,6 +157,13 @@ class _MealCameraSheetState extends State<MealCameraSheet>
       // (Android 16, sw >= 600) would take sideways photos; there the
       // rotation follows the UI instead.
       if (defaultTargetPlatform == TargetPlatform.iOS) {
+        // AVFoundation defaults to auto on cameras with a flash. Match the
+        // unlit control before the first shot and after every resume.
+        try {
+          await controller.setFlashMode(FlashMode.off);
+        } on CameraException {
+          // A camera without a flash can still take pictures.
+        }
         try {
           await controller.lockCaptureOrientation(DeviceOrientation.portraitUp);
         } on CameraException {
@@ -169,6 +176,7 @@ class _MealCameraSheetState extends State<MealCameraSheet>
       }
       setState(() {
         _controller = controller;
+        _torchUnavailable = false;
         _failure = null;
       });
     } catch (error) {
@@ -222,7 +230,9 @@ class _MealCameraSheetState extends State<MealCameraSheet>
       // a flash that fires on its own glares on a plate.
       await controller.setFlashMode(on ? FlashMode.torch : FlashMode.off);
     } catch (_) {
-      if (mounted) setState(() => _torchUnavailable = true);
+      if (mounted && identical(_controller, controller)) {
+        setState(() => _torchUnavailable = true);
+      }
       return;
     }
     if (mounted && identical(_controller, controller)) {
@@ -283,10 +293,14 @@ class _MealCameraSheetState extends State<MealCameraSheet>
       final bytes = await _compress(raw);
       if (!mounted) return;
       _returnCapture(path: image.path, bytes: bytes);
-    } on PlatformException catch (_) {
+    } on PlatformException catch (error) {
       if (!mounted) return;
       setState(() => _busy = false);
-      _showError(context.l10n.foodGalleryPermissionError);
+      _showError(switch (error.code) {
+        'photo_access_denied' ||
+        'photo_access_restricted' => context.l10n.foodGalleryPermissionError,
+        _ => context.l10n.foodImageLoadFailedMessage,
+      });
     } catch (_) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -302,6 +316,12 @@ class _MealCameraSheetState extends State<MealCameraSheet>
   /// behind the path is already gone.
   void _returnCapture({required String path, required Uint8List bytes}) {
     if (!mounted) return;
+    // The panel stays mounted through its reverse animation. A late photo
+    // must not pop the entry sheet underneath it or another open route.
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      setState(() => _busy = false);
+      return;
+    }
     Navigator.of(context).pop(
       MealCameraCapture(
         request: MealAnalysisRequest(
@@ -318,12 +338,16 @@ class _MealCameraSheetState extends State<MealCameraSheet>
 
   /// App toast (routes above a sheet host, auto-dismisses under reduced
   /// motion) instead of a raw Material snackbar.
-  void _showError(String message) => showAppSnack(
-        context,
-        message,
-        icon: AppIcons.error,
-        tone: SnackTone.error,
-      );
+  void _showError(String message) {
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    showAppSnack(
+      context,
+      message,
+      icon: AppIcons.error,
+      tone: SnackTone.error,
+      duration: kSnackError,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -423,7 +447,16 @@ class _MealCameraSheetState extends State<MealCameraSheet>
           ),
           foregroundDecoration: sheetEdgeDecoration(context.t),
           clipBehavior: Clip.antiAlias,
-          child: SnackHost(child: body),
+          child: SnackHost(
+            measureToast: true,
+            // A multiline error can leave less space than the fixed header
+            // and controls. Keep the shutter above it and the title reachable.
+            child: SingleChildScrollView(
+              reverse: true,
+              primary: false,
+              child: SizedBox(height: panelHeight, child: body),
+            ),
+          ),
         ),
       ),
     );
@@ -714,15 +747,21 @@ class _HeaderRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final eyebrow = l10n.foodEntryAiEyebrow;
+    // At 200% the full title can take three lines. Keep the error
+    // explanation and camera controls in view on a short phone.
+    final short = MediaQuery.sizeOf(context).height < 680 &&
+        MediaQuery.textScalerOf(context).scale(16) > 22;
     // Compact title: the height belongs to the viewfinder. The eyebrow is the
     // add sheet's "AI scan" label, so the panel reads as that scan.
     return SheetHeader(
-      title: l10n.foodScanMealTitle,
-      eyebrow: Text(
-        eyebrow.toUpperCase(),
-        semanticsLabel: eyebrow,
-        style: AppType.sectionEyebrow(context.t.accentText),
-      ),
+      title: short ? eyebrow : l10n.foodScanMealTitle,
+      eyebrow: short
+          ? null
+          : Text(
+              eyebrow.toUpperCase(),
+              semanticsLabel: eyebrow,
+              style: AppType.sectionEyebrow(context.t.accentText),
+            ),
       compact: true,
       onClose: onClose,
       closeKey: const ValueKey('meal-camera-close'),

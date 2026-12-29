@@ -197,6 +197,23 @@ void main() {
     expect(aktualisiert.hasItemizedBreakdown, isTrue);
   });
 
+  testWidgets('a breakdown without kcal cannot erase the logged meal', (
+    tester,
+  ) async {
+    final soup = MealAnalysisResult.fromEdgeFunction({
+      'mealName': 'Suppe',
+      'caloriesKcal': 200,
+      'estimatedGrams': 200,
+      'items': [
+        {'name': 'Suppe', 'grams': 200},
+      ],
+    });
+    await _oeffneSheet(tester, soup);
+    await _anpassenAuf(tester, '150');
+    expect(_zuletztAktualisiert, isNull);
+    expect(find.text(_de.foodMealWithoutCaloriesMessage), findsOneWidget);
+  });
+
   group('mealPortionAdjustment', () {
     test('Abbruch und leere Liste ergeben null', () {
       expect(mealPortionAdjustment(_produkt, null), isNull);

@@ -91,8 +91,9 @@ void main() {
       (tester) async {
     final repo = InMemoryAuthRepository();
     final speicher = InMemoryKeyValueStore();
+    var now = _jetzt;
 
-    await withClock(Clock.fixed(_jetzt), () async {
+    await withClock(Clock(() => now), () async {
       await _pumpCode(tester, repo, speicher);
 
       await tester.tap(_resendLink);
@@ -107,6 +108,14 @@ void main() {
               'jeder Tap als Mail raus');
       expect(find.text(deL10n.authCodeThrottleWait(60)), findsOneWidget,
           reason: 'der Nutzer erfaehrt, WANN es weitergeht');
+      now = _jetzt.add(const Duration(seconds: 45));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text(deL10n.authCodeThrottleWait(15)), findsOneWidget);
+      expect(find.text(deL10n.authCodeResendCountdown(15)), findsOneWidget);
+      now = _jetzt.add(const Duration(minutes: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(const ValueKey('code-error')), findsNothing);
+      expect(find.text(deL10n.authCodeResendCta), findsOneWidget);
       await _entsorgeScreen(tester);
     });
   });
@@ -161,6 +170,31 @@ void main() {
       await tester.pumpAndSettle();
       expect(repo.signupResends, hasLength(1),
           reason: 'sonst waere der Riegel durch Navigation zu umgehen');
+      await _entsorgeScreen(tester);
+    });
+  });
+
+  testWidgets('a recovery code survives leaving during the send cooldown',
+      (tester) async {
+    final repo = InMemoryAuthRepository();
+    addTearDown(repo.dispose);
+    final store = InMemoryKeyValueStore();
+    await withClock(Clock.fixed(_jetzt), () async {
+      await _pumpCode(tester, repo, store, flow: AuthCodeFlow.recovery);
+      await tester.tap(_primaerKnopf);
+      await tester.pumpAndSettle();
+      await _entsorgeScreen(tester);
+
+      await _pumpCode(tester, repo, store, flow: AuthCodeFlow.recovery);
+      await tester.tap(find.byKey(const ValueKey('code-enter-existing')));
+      await tester.pumpAndSettle();
+      expect(find.text(deL10n.authCodeResendCountdown(60)), findsOneWidget);
+      await tester.enterText(_codeFeld, '12345678');
+      await tester.tap(_primaerKnopf);
+      await tester.pumpAndSettle();
+      expect(repo.verifiedCodes, ['$_adresse:12345678']);
+      expect(repo.passwordResets, [_adresse]);
+      expect(find.byKey(const ValueKey('code-password-field')), findsOneWidget);
       await _entsorgeScreen(tester);
     });
   });

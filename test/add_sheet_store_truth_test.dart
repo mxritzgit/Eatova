@@ -598,7 +598,7 @@ void main() {
       'ein erst nach dem Notify bestätigtes Hinzufügen steht nur einmal in '
       'der Liste', (tester) async {
     final store = _FakeFoodStore(
-      favorites: <FavoriteMeal>[_favorit(_mahlzeit('Apfel', kcal: 250))],
+      favorites: [_favorit(_mahlzeit('Apfel')), _favorit(_mahlzeit('Birne'))],
     );
     final zustellung = Completer<void>();
     await _oeffneSheet(
@@ -622,9 +622,17 @@ void main() {
     await tester.pump();
     expect(_zeile('Apfel'), findsOneWidget);
 
+    final next = find.byKey(const ValueKey('favorite-tile-1'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(next);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    final field = find.descendant(of: next, matching: find.byType(TextField));
+    await tester.enterText(field, '185');
     zustellung.complete();
     await tester.pumpAndSettle();
 
+    expect(tester.widget<TextField>(field).controller!.text, '185');
     expect(
       _zeile('Apfel'),
       findsOneWidget,
@@ -635,6 +643,37 @@ void main() {
       findsOneWidget,
       reason: 'die Slot-Summe zählt die Mahlzeit doppelt',
     );
+  });
+
+  testWidgets('Späte Bestätigung holt den gelöschten Eintrag nicht zurück', (
+    tester,
+  ) async {
+    final store = _FakeFoodStore(favorites: [_favorit(_mahlzeit('Apfel'))]);
+    final zustellung = Completer<void>();
+    await _oeffneSheet(
+      tester,
+      store,
+      onAdd: (result, slot) async {
+        final id = store.logMeal(result, slot);
+        await zustellung.future;
+        return id;
+      },
+    );
+    await _tippeGramm(tester, '100');
+    final plus = find.byKey(const ValueKey('favorite-tile-add-0'));
+    await tester.ensureVisible(plus);
+    await tester.tap(plus);
+    await tester.pumpAndSettle();
+    expect(_zeile('Apfel'), findsOneWidget);
+
+    final remove = find.byKey(const ValueKey('analyse-existing-remove-store-1'));
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(_liste, findsNothing);
+    zustellung.complete();
+    await tester.pumpAndSettle();
+    expect(_liste, findsNothing);
   });
 
   // Same order for the heart: the store drops the unpinned row at its recents

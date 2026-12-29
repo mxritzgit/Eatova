@@ -1,6 +1,8 @@
 // The diet editor in the profile (F8): card, sheet, save, discard, failure,
 // screen reader states and 2x text on a 320 px phone.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -163,6 +165,33 @@ void main() {
     expect(calls, 0);
   });
 
+  testWidgets('a late save closes only the editor', (tester) async {
+    final save = Completer<void>();
+    await _pumpCard(tester, onSave: (_) => save.future);
+    await _openSheet(tester);
+    await _tapVisible(tester, const ValueKey('food-prefs-diet-vegan'));
+    final action = find.byKey(const ValueKey('food-prefs-save'));
+    await tester.ensureVisible(action);
+    await tester.pumpAndSettle();
+    await tester.tap(action);
+    await tester.pump();
+
+    final navigator = Navigator.of(tester.element(action));
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute<void>(builder: (_) => const Text('Reminder')),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    save.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Reminder'), findsOneWidget);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(FoodPreferencesSheet), findsNothing);
+    expect(find.byType(FoodPreferencesCard), findsOneWidget);
+  });
+
   testWidgets('a failed save keeps the sheet and the draft', (tester) async {
     await _pumpCard(
       tester,
@@ -225,7 +254,7 @@ void main() {
       ),
       onSave: (p) async => saved.add(p),
       textScale: 2.0,
-      surfaceSize: const Size(320, 640),
+      surfaceSize: const Size(320, 568),
     );
     expect(tester.takeException(), isNull, reason: 'card');
     await tester.ensureVisible(
@@ -235,8 +264,20 @@ void main() {
     expect(tester.takeException(), isNull, reason: 'sheet');
 
     await _tapVisible(tester, const ValueKey('food-prefs-avoid-shellfish'));
+    final dislikes = find.byKey(const ValueKey('food-prefs-dislikes'));
+    await tester.ensureVisible(dislikes);
+    await tester.enterText(dislikes, 'Oliven');
+    addTearDown(tester.view.resetViewInsets);
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 280 * tester.view.devicePixelRatio,
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(dislikes);
+    await tester.pumpAndSettle();
+    expect(dislikes.hitTestable(), findsOneWidget);
     await _tapVisible(tester, const ValueKey('food-prefs-save'));
     expect(tester.takeException(), isNull);
+    expect(saved.single.dislikes, 'Oliven');
     expect(saved.single.avoidances, {
       FoodAvoidance.peanuts,
       FoodAvoidance.alcohol,

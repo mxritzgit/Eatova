@@ -242,7 +242,9 @@ class _ExportSectionViewState extends State<ExportSectionView>
     final t = context.t;
     final l10n = context.l10n;
     final section = widget.section;
-    final start = _page * pageSize;
+    // Two taps before the next frame still refer to the same visible page.
+    final page = _page;
+    final start = page * pageSize;
     final end = (start + pageSize).clamp(0, section.count);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -356,7 +358,9 @@ class _ExportSectionViewState extends State<ExportSectionView>
                   icon: AppIcons.chevronLeft,
                   semanticLabel: l10n.exportPrevious,
                   tone: IconButtonTone.plain,
-                  onTap: _page == 0 ? null : () => setState(() => _page--),
+                  onTap: page == 0
+                      ? null
+                      : () => setState(() => _page = page - 1),
                 ),
                 const SizedBox(width: kSpace4),
                 AppIconButton(
@@ -366,7 +370,7 @@ class _ExportSectionViewState extends State<ExportSectionView>
                   tone: IconButtonTone.plain,
                   onTap: end >= section.count
                       ? null
-                      : () => setState(() => _page++),
+                      : () => setState(() => _page = page + 1),
                 ),
               ],
             ),

@@ -16,11 +16,13 @@ import '../widgets/auth/auth_controls.dart';
 import '../widgets/common/motion.dart';
 import '../widgets/shared/eatova_wordmark.dart';
 import '../widgets/design/controls.dart';
+import '../widgets/design/sheets.dart' show finishOwnRoute;
 import 'settings/account_change_messages.dart'
     show
         AuthErrorBefund,
         AuthErrorKind,
         classifyAuthError,
+        isPlausibleAccountEmail,
         kAccountCodeLength,
         kAccountMinPasswordLength;
 
@@ -265,6 +267,8 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
   bool _passwordVisible = false;
   PasswordRecovery? _recovery;
   String? _error;
+  String Function(int)? _waitHint;
+  bool _waitTicked = false;
   String? _message;
 
   late final _OtpSendThrottle _throttle =
@@ -396,6 +400,8 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
     final ziel = _normalisiert(_email.text);
     if (ziel == _guardFor) return;
     setState(() {
+      _error = null;
+      _waitHint = null;
       _guardFor = null;
       _guardTouched = false;
       _lastSent = null;
@@ -439,6 +445,19 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
       ? _l10n.authCodeRateLimitedMinutes((sekunden / 60).ceil())
       : _l10n.authCodeRateLimitedSeconds(sekunden);
 
+  // Keep the hint and link on the same clock, including the first frame
+  // after resuming from the mail app.
+  void _showWait(int seconds) {
+    setState(() {
+      _error = null;
+      _message = null;
+      _cooldownSeconds = seconds;
+      _waitHint = _wartehinweis;
+      _waitTicked = false;
+    });
+    _syncTicker();
+  }
+
   void _syncTicker() {
     if (_cooldownSeconds <= 0) {
       _ticker?.cancel();
@@ -462,7 +481,11 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
       _cooldownSeconds = rest;
       return;
     }
-    setState(() => _cooldownSeconds = rest);
+    setState(() {
+      _cooldownSeconds = rest;
+      _waitTicked = _waitHint != null;
+      if (rest <= 0) _waitHint = null;
+    });
     if (rest <= 0) {
       _ticker?.cancel();
       _ticker = null;
@@ -556,12 +579,13 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _waitHint = null;
       _message = null;
     });
     try {
       await action();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || _waitHint != null) return;
       setState(() => _error = _friendlyError(error));
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -582,15 +606,12 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
         // answered.
         return _l10n.authErrorServerFault;
       case AuthErrorKind.sendThrottled:
-        // The number the guard really holds — not the server's raw one, which
-        // can be below our own floor. Seconds or minutes by the SAME threshold
-        // as the countdown link (P4-03c): a 180 s lock used to read "noch 180 s
-        // gesperrt" right above "Neuen Code in 3 min anfordern".
-        return _drosselHinweis(_sperrDauer(befund).inSeconds);
+      case AuthErrorKind.rateLimited:
+        // Send limits already have a countdown from _sendGuarded. A limit
+        // on verification or a password update says nothing about sending.
+        return _l10n.settingsAccountRateLimited;
       case AuthErrorKind.quotaExhausted:
         return _l10n.authCodeQuotaExhausted;
-      case AuthErrorKind.rateLimited:
-        return _l10n.authCodeRateLimited;
       case AuthErrorKind.emailInvalid:
         // Reachable on the ADDRESS step: our own check is shape-only, GoTrue's
         // is stricter.
@@ -672,6 +693,14 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
           bypassUsed: trotzdem,
           estimated: befund.kind == AuthErrorKind.quotaExhausted,
         );
+        if (mounted) {
+          _waitTicked = false;
+          _waitHint = switch (befund.kind) {
+            AuthErrorKind.quotaExhausted => (_) => _l10n.authCodeQuotaExhausted,
+            AuthErrorKind.rateLimited => (_) => _l10n.authCodeRateLimited,
+            _ => _drosselHinweis,
+          };
+        }
       } else if (trotzdem) {
         // ...and the same holds when the answer implies NO wait at all: a 500,
         // an `unexpected_failure`, a dead radio cell. Stamping only on
@@ -691,12 +720,28 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
     );
   }
 
+  // A code can outlive the page (back, app restart). Entering it needs no
+  // further mail and leaves both the send cooldown and attempt count intact.
+  void _enterExistingCode() {
+    if (_busy || _step != _Step.email) return;
+    if (!isPlausibleAccountEmail(_guardEmail)) {
+      setState(() => _error = _l10n.authErrorInvalidEmail);
+      return;
+    }
+    setState(() {
+      _step = _Step.code;
+      _error = null;
+      _waitHint = null;
+    });
+  }
+
   /// [trotzdem] is the escape described on [_resend] — same rule, same one
   /// shot, only from the ADDRESS step, where a first send can run straight into
   /// the quota and there is no resend link yet (P4-03b, hole 2).
   Future<void> _sendCode({bool trotzdem = false}) async {
+    if (_busy || _step != _Step.email) return;
     final email = _email.text.trim();
-    if (!email.contains('@') || !email.contains('.')) {
+    if (!isPlausibleAccountEmail(email)) {
       setState(() => _error = _l10n.authErrorInvalidEmail);
       return;
     }
@@ -705,7 +750,7 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
     // first send.
     final rest = _remainingSeconds();
     if (rest > 0 && !trotzdem) {
-      setState(() => _error = _wartehinweis(rest));
+      _showWait(rest);
       return;
     }
     await _run(() async {
@@ -732,10 +777,11 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
   /// answer, a 500 and a dead radio cell all consume it alike. Only a send that
   /// really produced a mail lifts the lock and gives the next one back.
   Future<void> _resend({bool trotzdem = false}) async {
+    if (_busy || _step != _Step.code) return;
     final email = _guardEmail;
     final rest = _remainingSeconds();
     if (rest > 0 && !trotzdem) {
-      setState(() => _error = _wartehinweis(rest));
+      _showWait(rest);
       return;
     }
     await _run(() async {
@@ -747,15 +793,19 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
         trotzdem: trotzdem,
       );
       if (!mounted) return;
+      _code.clear();
       setState(() => _message = _l10n.authCodeResent);
     });
   }
 
   Future<void> _verify() async {
-    if (_locked) return;
+    if (_busy || _step != _Step.code || _locked) return;
     final code = _code.text.trim();
     if (code.length != kAccountCodeLength) {
-      setState(() => _error = _l10n.authCodeErrorLength(kAccountCodeLength));
+      setState(() {
+        _waitHint = null;
+        _error = _l10n.authCodeErrorLength(kAccountCodeLength);
+      });
       return;
     }
     final email = _guardEmail;
@@ -775,10 +825,8 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
         } else {
           await widget.authRepository
               .verifySignupCode(email: email, code: code);
-          if (!mounted || !_ownsCurrentRoute) return;
-          Navigator.of(context).pop<AuthCodeResult>(
-            (flow: widget.flow, email: email),
-          );
+          if (!mounted) return;
+          finishOwnRoute(context, (flow: widget.flow, email: email));
         }
       } catch (error) {
         // Only a truly REJECTED code counts: a network or throttle error means
@@ -799,6 +847,7 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
   }
 
   Future<void> _savePassword() async {
+    if (_busy || _step != _Step.password) return;
     if (_password.text.length < kAccountMinPasswordLength) {
       setState(() => _error =
           _l10n.authErrorPasswordTooShort(kAccountMinPasswordLength));
@@ -814,30 +863,38 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
           setState(() {
             _recovery = null;
             _step = _Step.code;
+            _passwordVisible = false;
             _code.clear();
             _password.clear();
           });
         }
         rethrow;
       }
-      if (!mounted || !_ownsCurrentRoute) return;
-      // Lets the password manager store the new password.
-      TextInput.finishAutofillContext();
-      Navigator.of(context).pop<AuthCodeResult>(
-        (flow: widget.flow, email: _guardEmail),
-      );
+      if (!mounted) return;
+      // The update is final, even if a dialog now covers this form. Never
+      // commit a different form's autofill context or dismiss its route.
+      if (_ownsCurrentRoute) TextInput.finishAutofillContext();
+      finishOwnRoute(context, (flow: widget.flow, email: _guardEmail));
     });
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<Object?>(
+    // The password update may already have reached the server. Keep its
+    // result visible even when Android Back bypasses the disabled header.
+    canPop: !(_step == _Step.password && _busy),
+    child: _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final gesperrt = _locked && _step == _Step.code;
     // A CURRENT error (e.g. a failed resend during the lockout) outranks the
     // lockout's standing hint; without `_error` the hint shows. The reverse
     // order swallowed every later error once locked, making the link look dead
     // (W3).
-    final fehlerText =
-        _error ?? (gesperrt ? _l10n.authCodeTooManyAttempts : null);
+    final fehlerText = _error ??
+        _waitHint?.call(_cooldownSeconds) ??
+        (gesperrt ? _l10n.authCodeTooManyAttempts : null);
     // Only notes about the CODE itself tint the cells; a send throttle or an
     // outage is not the typed code's fault.
     final codeFehler = gesperrt ||
@@ -1021,6 +1078,8 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
                       noteKey: const ValueKey('code-error'),
                       text: fehlerText,
                       tone: AuthNoteTone.error,
+                      // Announce a wait once, without interrupting every tick.
+                      liveRegion: _waitHint == null || !_waitTicked,
                     ),
                   ],
                   if (_message != null) ...[
@@ -1055,6 +1114,16 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
                     const SizedBox(height: 12),
                     _ausweg(l10n, t, onTap: () => _sendCode(trotzdem: true)),
                   ],
+                  if (_step == _Step.email) ...[
+                    const SizedBox(height: 12),
+                    Center(
+                      child: AuthTextLink(
+                        linkKey: const ValueKey('code-enter-existing'),
+                        label: l10n.authEnterCodeCta,
+                        onTap: _busy ? null : _enterExistingCode,
+                      ),
+                    ),
+                  ],
                   if (_step == _Step.code) ...[
                     const SizedBox(height: 12),
                     Center(
@@ -1088,6 +1157,11 @@ class _AuthCodeScreenState extends State<AuthCodeScreen> {
   }
 }
 
+// Keep the invisible field's handles hidden, but let Flutter build its
+// adaptive menu. EmptyTextSelectionControls alone also hides Paste.
+class _CodeSelectionControls extends EmptyTextSelectionControls
+    with TextSelectionHandleControls {}
+
 /// The [kAccountCodeLength]-digit code as a row of soft cells (two groups of
 /// four), one per digit, with the next cell to fill marked while the field
 /// has focus.
@@ -1118,6 +1192,7 @@ class _CodeField extends StatelessWidget {
   static const double _gap = 6;
   static const double _groupGap = 14;
   static const double _maxCell = 52;
+  static final _selectionControls = _CodeSelectionControls();
 
   @override
   Widget build(BuildContext context) {
@@ -1208,7 +1283,7 @@ class _CodeField extends StatelessWidget {
                             autofocus: true,
                             showCursor: false,
                             // The cells mark the position; no handle art.
-                            selectionControls: emptyTextSelectionControls,
+                            selectionControls: _selectionControls,
                             keyboardType: TextInputType.number,
                             // Without this hint the password manager never
                             // offers the code.

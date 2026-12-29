@@ -201,6 +201,15 @@ void main() {
           fehler: _otpAbgeschaltet(),
           meldung: deL10n.authErrorGeneric,
         ),
+        (
+          name: 'verification throttled, mail still available',
+          fehler: const AuthApiException(
+            'Too many requests',
+            statusCode: '429',
+            code: 'over_request_rate_limit',
+          ),
+          meldung: deL10n.settingsAccountRateLimited,
+        ),
       ];
 
       for (final fall in faelle) {
@@ -419,12 +428,16 @@ void main() {
 
       await withClock(Clock.fixed(_jetzt), () async {
         await _pumpCode(tester, repo, InMemoryKeyValueStore());
+        await tester.enterText(_codeFeld, _code);
+        final input = tester.widget<TextField>(_codeFeld).controller!;
         await _tippeNeuAnfordern(tester);
+        expect(input.text, _code, reason: 'failed resend preserves input');
 
         // Der Bucket hat wieder einen Token: der naechste Versand klappt.
         repo.fehler = null;
         await _tippeTrotzdem(tester);
 
+        expect(input.text, isEmpty, reason: 'ready for the new code');
         expect(find.text(deL10n.authCodeResent), findsOneWidget);
         expect(find.text(deL10n.authCodeResendCountdown(60)), findsOneWidget,
             reason: 'nach einer echten Mail gilt wieder der normale Riegel');

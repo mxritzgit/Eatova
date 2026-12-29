@@ -538,11 +538,9 @@
       "title": { "type": "String" }
     }
   },
-  "recipesEmptyStateMessage": "No recipe found. Try a different category or search term.",
   "recipesNoResultTitle": "No recipe found",
   "recipesNoResultBody": "Try a different category or search term.",
   "recipesNoResultShowAll": "Show all recipes",
-  "recipesImagePlaceholderLabel": "RECIPE",
   "recipesOwnTitle": "Your recipe",
   "recipesBrandTitle": "Eatova recipe",
   "recipesDeleteSemantics": "Delete recipe",
@@ -614,7 +612,6 @@
   "recipesOptionalLabel": "optional",
   "recipesIngredientsHint": "One ingredient per line",
   "recipesSaveButtonLabel": "Save recipe",
-  "recipesPhotoPlaceholderLabel": "PHOTO",
   "recipesYourPhoto": "Your photo",
   "recipesPhotoOfDish": "Photo of the dish",
   "recipesPhotoPreparing": "Preparing photo…",
@@ -996,7 +993,7 @@
       "tracked": { "type": "int" }
     }
   },
-  "trendsMetricsNote": "Metrics only count complete days, with at least half your daily goal logged; incomplete days are faded in the chart. Today is still running and only appears in the chart above.",
+  "trendsMetricsNote": "Calories, macros and the goal hit rate include only past days when you logged at least half your calorie goal. Faded daily bars show incomplete days.",
   "trendsGoalBonusNote": "Goal per day = base goal plus the kcal burned by steps on that day — same as the Today tab.",
   "@trendsGoalBonusNote": {
     "description": "Footnote under the trend metrics when at least one day in the window carries a step bonus."
@@ -1035,7 +1032,7 @@
   "trendsChartSemanticsLabel": "Calorie trend",
   "trendsMacroAvgTitle": "AVG MACROS PER DAY",
   "trendsEmptyTitle": "Not enough data yet",
-  "trendsEmptyBody": "Log your meals on at least two days\nto see your trend here.",
+  "trendsEmptyBody": "No data for this period yet. Log a meal or choose a different period.",
   "trendsErrorTitle": "Trends could not be loaded",
   "trendsErrorBody": "Check your internet connection and try again.",
   "trendsRetryCta": "Try again",
@@ -1243,7 +1240,6 @@
   "goalsFieldWeightGoal": "Weight goal",
   "goalsGroupEnergyMacros": "Energy & macros",
   "goalsFieldManual": "Set by hand",
-  "goalsManualSemanticLabel": "Set energy & macros manually",
   "goalsAutoNote": "Off: kcal and macros follow body, activity and goal.",
   "goalsManualOnNote": "On: you set kcal and macros yourself.",
   "goalsFieldKcalGoal": "Kcal goal",
@@ -1738,7 +1734,7 @@
   },
   "authCodeQuotaExhausted": "Mail sending is busy right now. The next mail should be possible in a few minutes. A code already sitting in your inbox still works.",
   "authCodeSendAnyway": "Nothing arrived? Try anyway",
-  "authCodeSendAnywayUsed": "That attempt already ran — the server really is letting no mail through right now. A code from an earlier mail still works; otherwise only waiting helps.",
+  "authCodeSendAnywayUsed": "You’ve already tried again. Enter a valid code if you have one, or wait until you can request another.",
   "authCodeOfflineError": "Offline — the server could not be reached. Please check your internet connection and try again.",
   "authCodeResendCountdown": "Request a new code in {sekunden} s",
   "@authCodeResendCountdown": {
@@ -2724,7 +2720,6 @@
   "mealPlanLoadError": "Could not load the latest plan. Saved meals remain available.",
   "mealPlanShoppingIntro": "Ingredients for meals you have not eaten this week. Changed amounts become unchecked again.",
   "mealPlanShoppingEmpty": "The list collects the ingredients of this week's planned meals that you have not eaten yet.",
-  "mealPlanUnquantified": "Check amounts yourself",
   "mealPlanUnquantifiedHint": "The same ingredient from several meals shares one line, with the days below it. Amounts from recipe text are converted to your servings; where that is not possible, the original amount is shown.",
   "mealPlanChooseRecipe": "Choose a recipe",
   "mealPlanSearchRecipe": "Search recipes",
@@ -2771,7 +2766,6 @@
       }
     }
   },
-  "coachBriefMinutesUnit": "min",
   "coachBriefWish": "Request or question (optional)",
   "coachBriefWishHint": "e.g. knee-friendly, no jumping",
   "coachBriefSelectedPlan": "Selected plan",
@@ -3251,7 +3245,6 @@
   "recipeHistoryRestored": "Recipe version saved.",
   "recipeHistoryVersion": "Version {revision}",
   "recipeHistoryDeleted": "Deleted",
-  "recipeHistoryEmpty": "No recipe history yet.",
   "recipeHistoryEmptyTitle": "Nothing to restore yet",
   "recipeHistoryEmptyBody": "When you change or delete one of your recipes, the earlier version shows up here.",
   "recipeHistoryLoading": "Loading versions…",
@@ -3889,7 +3882,7 @@
   "trendsRangeMonthsLabel": "{count} months",
   "trendsRangeMonthsSemantics": "Range {count} months",
   "trendsChartTitleWeekly": "Weekly average",
-  "trendsWeeklyBarsNote": "From 90 days on, one bar is one week: the average per complete day of that week.",
+  "trendsWeeklyBarsNote": "For periods of 90 days or more, each bar shows a weekly average. Step averages include all past days with a recorded count.",
   "trendsProteinGoalDays": "Protein goal reached on {hit} of {tracked, plural, one{1 day} other{{tracked} days}}",
   "trendsStepsTitle": "AVG STEPS",
   "trendsStepsAvgSub": "per day, values for {days} of {total, plural, one{1 day} other{{total} days}}",
@@ -3948,6 +3941,7 @@
   "foodFavoriteEdit": "Edit",
   "@foodFavoriteEdit": {"description": "Action in an open favorite row: change its name and values without logging it."},
   "foodFavoriteSaved": "Favorite saved",
+  "foodFavoriteConflict": "This food is already saved. Choose a different name.",
   "foodMacrosMissingEntries": "{count, plural, one{1 entry} other{{count} entries}} without full macros",
   "@foodMacrosMissingEntries": {"placeholders": {"count": {"type": "int"}}},
   "todayMacroProgressValueAtLeast": "at least {value} of {goal} grams",

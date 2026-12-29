@@ -601,7 +601,7 @@ enum AuthNoteTone { error, info }
 ///
 /// Calm on purpose: a faint tone tint, the tone only in the icon disc, the
 /// sentence itself in readable `ink`.
-class AuthInlineNote extends StatelessWidget {
+class AuthInlineNote extends StatefulWidget {
   const AuthInlineNote({
     super.key,
     required this.noteKey,
@@ -610,6 +610,7 @@ class AuthInlineNote extends StatelessWidget {
     this.actionKey,
     this.actionLabel,
     this.onAction,
+    this.liveRegion = true,
   });
 
   final Key noteKey;
@@ -618,15 +619,49 @@ class AuthInlineNote extends StatelessWidget {
   final Key? actionKey;
   final String? actionLabel;
   final VoidCallback? onAction;
+  final bool liveRegion;
+
+  @override
+  State<AuthInlineNote> createState() => _AuthInlineNoteState();
+}
+
+class _AuthInlineNoteState extends State<AuthInlineNote> {
+  @override
+  void initState() {
+    super.initState();
+    _revealError();
+  }
+
+  @override
+  void didUpdateWidget(AuthInlineNote oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tone != oldWidget.tone ||
+        (widget.liveRegion && widget.text != oldWidget.text)) {
+      _revealError();
+    }
+  }
+
+  // Google and the keyboard can submit from well above the inline note.
+  // Reveal only the obscured part, without moving the view on every tick.
+  void _revealError() {
+    if (widget.tone != AuthNoteTone.error) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        context.findRenderObject()?.showOnScreen();
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = context.t;
-    final isError = tone == AuthNoteTone.error;
+    final isError = widget.tone == AuthNoteTone.error;
     final color = isError ? t.danger : t.accentText;
-    final action = actionLabel;
+    final action = widget.actionLabel;
+    final text = widget.text;
+    final onAction = widget.onAction;
     return Container(
-      key: noteKey,
+      key: widget.noteKey,
       padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
       decoration: BoxDecoration(
         color: isError ? t.danger.withValues(alpha: 0.11) : t.accentTint,
@@ -639,7 +674,7 @@ class AuthInlineNote extends StatelessWidget {
           // Live region on the sentence only: wrapping the action too would
           // merge the link into the announcement node and lose its button.
           Semantics(
-            liveRegion: true,
+            liveRegion: widget.liveRegion,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -685,7 +720,7 @@ class AuthInlineNote extends StatelessWidget {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: AuthTextLink(
-                  linkKey: actionKey ?? ValueKey('$text-action'),
+                  linkKey: widget.actionKey ?? ValueKey('$text-action'),
                   label: action,
                   onTap: onAction,
                   emphasis: true,

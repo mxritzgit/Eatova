@@ -461,6 +461,13 @@ abstract class _HomeStoreBase extends ChangeNotifier {
   /// reminder.
   Future<void> _rescheduleGuarded(String context);
 
+  /// The threshold for today's evening reminder follows the saved goal.
+  void _rescheduleForGoalChange(int previousGoal) {
+    if (previousGoal != profile.dailyKcalGoal) {
+      unawaited(_rescheduleGuarded('notifications-goal'));
+    }
+  }
+
   /// Compact day/profile snapshot for the AI coach, so it can advise on
   /// concrete numbers.
   ///
@@ -641,6 +648,12 @@ abstract class _HomeStoreBase extends ChangeNotifier {
 
   MacroProgress macroProgressForFoodDate(DateTime date) =>
       totals.macroProgressForFoodDate(loggedMeals, date);
+
+  // An async load or commit can finish on a different day than it started.
+  void _refreshTodayMealTotals() {
+    macroProgress = macroProgressForFoodDate(clock.now());
+    dailyConsumedKcal = macroProgress.kcal;
+  }
 
   // --- internal helpers -----------------------------------------------------
   /// Runs [fn], then notifies listeners. No-op on the notify side after
@@ -1096,7 +1109,7 @@ class HomeStore extends _HomeStoreBase
   }
 
   @override
-  Future<void> _hydrateFromCache() async {
+  Future<void> _hydrateFromCache({List<SyncOp>? backgroundChanges}) async {
     final persistedCache = _cache;
     if (persistedCache == null) return;
     late final LocalCache cache;
@@ -1104,12 +1117,18 @@ class HomeStore extends _HomeStoreBase
     final commitGeneration = _localCommitGeneration;
     var syncReadFailed = false;
     try {
-      try {
-        await persistedCache.readSyncOperations();
-      } catch (_) {
-        syncReadFailed = true;
+      if (backgroundChanges == null) {
+        try {
+          await persistedCache.readSyncOperations();
+        } catch (_) {
+          syncReadFailed = true;
+        }
+        durable = await persistedCache.readHydrationSnapshot();
+      } else {
+        durable = await persistedCache.readBackgroundSyncSnapshot(
+          backgroundChanges,
+        );
       }
-      durable = await persistedCache.readHydrationSnapshot();
       cache = LocalCache(
         InMemoryKeyValueStore({
           for (final entry in durable.snapshot.values.entries)
@@ -1120,6 +1139,8 @@ class HomeStore extends _HomeStoreBase
         persistedCache.userId,
       )..close();
     } catch (error, stack) {
+      // Keep the old queue visible so replay can retry the missing receipts.
+      if (backgroundChanges != null) rethrow;
       _outboxHydrationFailed = true;
       unawaited(
         CrashReporter.captureSyncFailure(
@@ -1130,16 +1151,17 @@ class HomeStore extends _HomeStoreBase
       );
       return;
     }
-    final today = clock.now();
     final mealPlanVersion = _mealPlansVersion;
     final historyVersion = _trainingHistoryVersion;
     final trainingVersion = _trainingPlansVersion;
     final selectionVersion = _trainingSelectionVersion;
     final sessionVersion = _trainingSessionVersion;
     final cachedMealPlans = await _leseSlot('meal_plans', cache.readMealPlans);
-    bool unreadable(String slot) => durable.unreadableKeys.contains(
-      'eatova.v1.$slot.${persistedCache.userId}',
-    );
+    String slotKey(String slot) => 'eatova.v1.$slot.${persistedCache.userId}';
+    bool included(String slot) =>
+        backgroundChanges == null ||
+        durable.snapshot.values.containsKey(slotKey(slot));
+    bool unreadable(String slot) => durable.unreadableKeys.contains(slotKey(slot));
     var outboxLesefehler = syncReadFailed || unreadable('outbox');
     var trainingSessionReadFailed = unreadable('training_session');
     var trainingDeletionReadFailed = unreadable('training_history_deletions');
@@ -1156,7 +1178,7 @@ class HomeStore extends _HomeStoreBase
       _leseSlot('stats', cache.readLifetimeStats),
       _leseSlot('logged_meals', cache.readLoggedMeals),
     ).wait;
-    _cachedProfileAtBoot = cachedProfile;
+    if (included('profile')) _cachedProfileAtBoot = cachedProfile;
     final (cachedFavorites, cachedWeightLog, cachedOutbox) = await (
       _leseSlot('favorites', cache.readFavorites),
       _leseSlot('weight_log', cache.readWeightLog),
@@ -1191,21 +1213,28 @@ class HomeStore extends _HomeStoreBase
       cache.readTrainingHistoryDeletions,
       onFehler: () => trainingDeletionReadFailed = true,
     );
-    if (_disposed) return;
+    if (_disposed || _trainingSessionEnded) return;
     if (commitGeneration != _localCommitGeneration) {
-      await _hydrateFromCache();
+      await _hydrateFromCache(backgroundChanges: backgroundChanges);
       return;
     }
-    _cacheObservedVersions = Map.of(durable.snapshot.versions);
-    _trainingHistoryCached = null;
+    _cacheObservedVersions = {
+      if (backgroundChanges != null) ..._cacheObservedVersions,
+      ...durable.snapshot.versions,
+    };
+    if (included('training_history')) _trainingHistoryCached = null;
     _adoptTrainingHeads(durable);
-    _trainingHistoryDeletedIds.addAll(cachedTrainingDeletions ?? <String>{});
-    _trainingHistoryDeletionReadFailed = trainingDeletionReadFailed;
-    _trainingHistoryDeletionsHydrated = !trainingDeletionReadFailed;
+    if (included('training_history_deletions')) {
+      _trainingHistoryDeletedIds.addAll(cachedTrainingDeletions ?? <String>{});
+      _trainingHistoryDeletionReadFailed = trainingDeletionReadFailed;
+      _trainingHistoryDeletionsHydrated = !trainingDeletionReadFailed;
+    }
     // Leave the persisted blob untouched while it could not be read, or the
     // next write would overwrite it.
     _outboxHydrationFailed = outboxLesefehler;
-    _trainingSessionHydrationFailed = trainingSessionReadFailed;
+    if (included('training_session')) {
+      _trainingSessionHydrationFailed = trainingSessionReadFailed;
+    }
     // Same brake for the second half of the sync state (W7b): otherwise the
     // next flush restarts the deltas slot at 0 and the previous session's
     // meals are missing from the lifetime counters for good.
@@ -1240,6 +1269,7 @@ class HomeStore extends _HomeStoreBase
         cachedTrainingPlans == null &&
         cachedTrainingSession == null &&
         cachedActivity == null &&
+        backgroundChanges == null &&
         _outbox.isEmpty) {
       return;
     }
@@ -1252,10 +1282,14 @@ class HomeStore extends _HomeStoreBase
               jsonEncode(userProfileToJson(profile))) {
         _serverProfileLoaded = false;
       }
-      if (cachedWeightLog != null && !_sameWeighIns(cachedWeightLog, weightLog)) {
+      if (cachedWeightLog != null &&
+          backgroundChanges == null &&
+          !_sameWeighIns(cachedWeightLog, weightLog)) {
         _serverWeightLogLoaded = false;
       }
-      if (cachedMeals != null && !_sameMealIds(cachedMeals, loggedMeals)) {
+      if (cachedMeals != null &&
+          backgroundChanges == null &&
+          !_sameMealIds(cachedMeals, loggedMeals)) {
         _serverMealsLoaded = false;
       }
       if (cachedProfile != null) {
@@ -1265,9 +1299,47 @@ class HomeStore extends _HomeStoreBase
       if (cachedStats != null) {
         lifetimeStats = cachedStats;
       }
-      if (cachedMeals != null) loggedMeals = cachedMeals;
+      if (cachedMeals != null) {
+        if (backgroundChanges == null) {
+          loggedMeals = cachedMeals;
+        } else {
+          // Archive days only live in RAM. Replace just the diary rows the
+          // background receipts could have corrected or deleted.
+          final backgroundMealIds = {
+            for (final op in backgroundChanges)
+              if (op.kind == SyncOpKind.mealInsert ||
+                  op.kind == SyncOpKind.mealUpsert ||
+                  op.kind == SyncOpKind.mealDelete ||
+                  op.kind == SyncOpKind.mealPlanConvert)
+                op.entityId,
+          };
+          loggedMeals = [
+            ...loggedMeals.where((m) => !backgroundMealIds.contains(m.id)),
+            ...cachedMeals.where((m) => backgroundMealIds.contains(m.id)),
+          ]..sort((a, b) => b.loggedAt.compareTo(a.loggedAt));
+          _invalidateTrendWindow();
+        }
+      }
       if (cachedFavorites != null) favorites = cachedFavorites;
-      if (cachedWeightLog != null) weightLog = cachedWeightLog;
+      if (cachedWeightLog != null) {
+        if (backgroundChanges == null) {
+          weightLog = cachedWeightLog;
+        } else {
+          // A worker's authoritative receipt does not invalidate the
+          // server-backed history or close the weight import gate.
+          for (final op in backgroundChanges) {
+            if (op.kind != SyncOpKind.weightInsert &&
+                op.kind != SyncOpKind.weightUpsert &&
+                op.kind != SyncOpKind.weightDelete) {
+              continue;
+            }
+            final entry = cachedWeightLog.entryWithId(op.entityId);
+            weightLog = entry == null
+                ? weightLog.removeEntry(op.entityId)
+                : weightLog.putEntry(entry);
+          }
+        }
+      }
       // Gap A: without this, airplane mode always started with an empty own
       // recipe list, because only the failing server load knew them.
       //
@@ -1298,10 +1370,13 @@ class HomeStore extends _HomeStoreBase
         _trainingPlans = cachedTrainingPlans;
         _trainingPlansKnown = true;
       }
-      if (selectionVersion == _trainingSelectionVersion) {
+      if (included('training_selection') &&
+          selectionVersion == _trainingSelectionVersion) {
         _selectedTrainingPlanId = cachedTrainingSelection;
       }
-      if (sessionVersion == _trainingSessionVersion && !_trainingSessionEnded) {
+      if (included('training_session') &&
+          sessionVersion == _trainingSessionVersion &&
+          !_trainingSessionEnded) {
         _trainingSession = cachedTrainingSession;
         if (trainingDeletionReadFailed || trainingSessionReadFailed) {
           _protectedTrainingRecoveryId = cachedTrainingSession?.sessionId;
@@ -1317,8 +1392,7 @@ class HomeStore extends _HomeStoreBase
         };
       }
       _applyPendingOpsToState();
-      dailyConsumedKcal = consumedKcalForFoodDate(today);
-      macroProgress = macroProgressForFoodDate(today);
+      _refreshTodayMealTotals();
     });
     final snapshot = _trainingSession;
     if (snapshot != null &&
@@ -1346,11 +1420,7 @@ class HomeStore extends _HomeStoreBase
     // Only when something actually came back; the normal case must neither
     // recompute nor notify a second time.
     if (_disposed || identical(loggedMeals, mealsVorher)) return;
-    final today = clock.now();
-    _mutate(() {
-      dailyConsumedKcal = consumedKcalForFoodDate(today);
-      macroProgress = macroProgressForFoodDate(today);
-    });
+    _mutate(_refreshTodayMealTotals);
   }
 
   Future<void> _bootFromSupabase({bool allowConflictRetry = true}) async {
@@ -1358,7 +1428,6 @@ class HomeStore extends _HomeStoreBase
     // first finished run and adopt a stale snapshot over a fresh one.
     if (_bootLoadInFlight || _disposed) return;
     final s = sync!;
-    final today = clock.now();
     _mutate(() => _bootLoadInFlight = true);
     // Retry local privacy reads as well as the server. Offline repair can
     // restore the preserved history and unfinished checkpoint independently.
@@ -1388,12 +1457,13 @@ class HomeStore extends _HomeStoreBase
     final auth = StaleAuthRetry(() => s.client.auth.refreshSession());
     final recipesLoad = _safeLoad('boot-user-recipes',
         () => auth.run(s.userRecipes.load));
+    var profileAnswered = false;
     final results = await Future.wait<Object?>([
       _safeLoad('boot-profile', () async {
         final loaded = await auth.run(s.profile.load);
         // "No row" is an answer too (fresh user -> onboarding); only a throw
         // leaves this unset (F1-06).
-        _serverProfileAnswered = true;
+        profileAnswered = true;
         return loaded;
       }),
       _safeLoad('boot-meals', () => auth.run(s.meals.loadLoggedMeals)),
@@ -1423,6 +1493,9 @@ class HomeStore extends _HomeStoreBase
     var healSave = false;
     _mutate(() {
       _bootLoadInFlight = false;
+      // The welcome budget can expire while another collection is loading.
+      // Open the gate only together with the profile it will actually show.
+      if (profileAnswered) _serverProfileAnswered = true;
       final loadedProfile = results[0] as UserProfile?;
       // A profile written in the window (onboarding completed, settings
       // saved) is newer than any snapshot the server can return.
@@ -1563,9 +1636,7 @@ class HomeStore extends _HomeStoreBase
       // undelivered outbox writes stay visible (otherwise the fresh load would
       // throw an offline-logged meal back out of the diary).
       _applyPendingOpsToState();
-
-      dailyConsumedKcal = consumedKcalForFoodDate(today);
-      macroProgress = macroProgressForFoodDate(today);
+      _refreshTodayMealTotals();
     });
     // A calendar visit or capped boot can leave the selected day incomplete.
     if (_needsFoodDayLoad(selectedFoodDate)) {

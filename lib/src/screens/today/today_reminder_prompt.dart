@@ -9,9 +9,9 @@ import 'today_prompt_card.dart';
 
 /// Today's one-time offer of the daily reminder (C4).
 ///
-/// The store decides when it shows (`HomeStore.reminderPromptVisible`: logs
-/// on two days, reminders off, never answered). "Yes" runs the regular
-/// opt-in with its permission dialog, "No thanks" only records the answer;
+/// The store decides when it shows (`HomeStore.reminderPromptVisible`: from
+/// the evening of the first logged day, reminders off, never answered).
+/// "Yes" runs the opt-in dialog, "No thanks" only records the answer;
 /// either way the card is gone for good. The time can be changed first.
 class TodayReminderPromptCard extends StatefulWidget {
   const TodayReminderPromptCard({
@@ -59,7 +59,7 @@ class _TodayReminderPromptCardState extends State<TodayReminderPromptCard> {
 
   Future<void> _changeTime(ValueChanged<ReminderTime> onChange) async {
     final picked = await pickReminderTime(context, widget.time);
-    if (picked == null || picked == widget.time) return;
+    if (!mounted || picked == null || picked == widget.time) return;
     onChange(picked);
   }
 

@@ -494,11 +494,15 @@ class AppleHealthService
   Future<bool> writeWeight(double kg, DateTime when) async {
     if (!_isIOS) return false;
     if (kg <= 0) return false;
+    final generation = _generation;
     try {
       await _ensureConfigured();
+      if (generation != _generation) return false;
       // Gate on the truthful share status, not the (possibly unverified)
       // overall state: a write-only grant may still write.
-      if (await _readWriteGrant() == false) return false;
+      if (await _readWriteGrant() != true || generation != _generation) {
+        return false;
+      }
       return await _health.writeHealthData(
         value: kg,
         type: HealthDataType.WEIGHT,
@@ -519,10 +523,12 @@ class AppleHealthService
   @override
   Future<bool> deleteOwnWeight(DateTime when) async {
     if (!_isIOS) return false;
+    final generation = _generation;
     try {
       await _ensureConfigured();
+      if (generation != _generation) return false;
       final own = await _ownSourceId();
-      if (own == null || own.isEmpty) return false;
+      if (generation != _generation || own == null || own.isEmpty) return false;
       final points = await _health.getHealthDataFromTypes(
         types: const [HealthDataType.WEIGHT],
         startTime: when.subtract(const Duration(seconds: 1)),
@@ -530,6 +536,7 @@ class AppleHealthService
       );
       var deleted = false;
       for (final p in points) {
+        if (generation != _generation) return false;
         if (p.sourceId != own || p.uuid.isEmpty) continue;
         if (p.dateFrom.difference(when).abs() > const Duration(seconds: 1)) {
           continue;

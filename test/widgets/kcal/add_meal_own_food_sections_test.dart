@@ -78,6 +78,37 @@ LoggedMeal _log(MealAnalysisResult result, DateTime at, MealSlot slot) =>
 Finder _key(String key) => find.byKey(ValueKey(key));
 
 void main() {
+  testWidgets('Oft gegessen bleibt nach dem Leeren von Zuletzt sichtbar', (
+    tester,
+  ) {
+    return withClockAt(DateTime(2026, 11, 1, 19), () async {
+      pinPhoneViewport(tester);
+      final rice = _food('Reis', 180, '4 g');
+      await pumpLocalized(
+        tester,
+        AddMealSheet(
+          slot: MealSlot.dinner,
+          analyzer: _SilentAnalyzer(),
+          productService: _NoProducts(),
+          photoInput: _SilentPhotos(),
+          favorites: const [],
+          diaryMeals: () => [
+            for (final day in [28, 29, 30])
+              _log(rice, DateTime(2026, 10, day, 19), MealSlot.dinner),
+          ],
+          onAdd: (_, __) => 'meal',
+          onUpdateMeal: (_, __) {},
+          onRemoveFavorite: (_) {},
+        ),
+        reducedMotion: false,
+        settle: true,
+        safeArea: false,
+      );
+      expect(_key('own-food-frequent-0'), findsOneWidget);
+      expect(find.text(deL10n.foodEntryEmptyTitle), findsNothing);
+    });
+  });
+
   testWidgets('Abends: „Oft zum Abendessen“ mit dem üblichen Abendessen, '
       'darunter „Was passt noch?“, dann die Liste wie bisher', (tester) {
     return withClockAt(DateTime(2026, 11, 1, 19), () async {

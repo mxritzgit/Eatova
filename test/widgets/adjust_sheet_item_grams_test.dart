@@ -18,6 +18,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
 import 'package:eatova/src/models/meal_component.dart';
 import 'package:eatova/src/widgets/design/design.dart' show PrimaryActionButton;
@@ -280,6 +281,16 @@ void main() {
           find.byKey(const ValueKey('analyse-item-weight-hint-0')),
           findsOneWidget,
         );
+        // Continue through the same IME connection, without another tap.
+        // Entering and leaving the dirty state must both keep focus.
+        expect(tester.testTextInput.hasAnyClients, isTrue);
+        tester.testTextInput.enterText('100');
+        await tester.pumpAndSettle();
+        expect(_kannSchliessen(tester), isTrue);
+        expect(tester.testTextInput.hasAnyClients, isTrue);
+        tester.testTextInput.enterText('120');
+        await tester.pumpAndSettle();
+        expect(_postenZeilen(tester), const [(120, 625)]);
       },
     );
 
@@ -337,6 +348,74 @@ void main() {
         expect(_uebernehmenAktiv(tester), isFalse);
         // Beide Zeilen zeigen weiter ihren letzten gültigen Wert.
         expect(_postenZeilen(tester), const [(100, 100), (100, 200)]);
+      },
+    );
+
+    testWidgetsRobust(
+      'auch ein einzelner Posten darf die Kaloriengrenze nicht ueberschreiten',
+      (tester) async {
+        await tester.pumpWidget(_host(_einPosten, (_) {}));
+        await _oeffne(tester);
+        await tester.enterText(_feld(0), '2000');
+        await tester.pumpAndSettle();
+        expect(_uebernehmenAktiv(tester), isFalse);
+        expect(find.textContaining('10.420 kcal'), findsWidgets);
+        final stored = _einPosten.items.single.adjustedToGrams(2000);
+        expect(stored.caloriesKcal, 10000);
+      },
+    );
+
+    testWidgetsRobust(
+      'Gesamtmakros begrenzen auch Posten ohne eigene Nährwertangaben',
+      (tester) async {
+        for (final itemized in [false, true]) {
+          final meal = MealAnalysisResult(
+            mealName: 'Reis',
+            caloriesKcal: 100,
+            estimatedGrams: 100,
+            kcalPer100G: 100,
+            protein: '3 g',
+            carbs: '20 g',
+            fat: '1 g',
+            confidence: '',
+            portionNotes: '',
+            items: itemized ? [_zweiPosten.items.first] : const [],
+          );
+          await tester.pumpWidget(_host(meal, (_) {}));
+          await _oeffne(tester);
+          await tester.enterText(_feld(0), '5010');
+          await tester.pumpAndSettle();
+          expect(_uebernehmenAktiv(tester), isFalse, reason: 'items: $itemized');
+          expect(find.text(deL10n.foodMacroRangeHint), findsOneWidget);
+          await tester.enterText(_feld(0), '5000');
+          await tester.pumpAndSettle();
+          expect(_uebernehmenAktiv(tester), isTrue, reason: 'items: $itemized');
+          await _tippe(
+            tester,
+            find.byKey(const ValueKey('analyse-save-weight-button')),
+          );
+        }
+      },
+    );
+
+    testWidgetsRobust(
+      'zwei gueltige Posten duerfen zusammen die Grenze nicht uebersteigen',
+      (tester) async {
+        await tester.pumpWidget(_host(_zweiPosten, (_) {}));
+        await _oeffne(tester);
+
+        // 100 kcal rice and 9902 kcal beans would save as 10000.
+        await tester.enterText(_feld(1), '4951');
+        await tester.pumpAndSettle();
+        expect(_uebernehmenAktiv(tester), isFalse);
+        expect(
+          find.byKey(const ValueKey('analyse-invalid-weight-hint')),
+          findsOneWidget,
+        );
+
+        await tester.enterText(_feld(1), '4950');
+        await tester.pumpAndSettle();
+        expect(_uebernehmenAktiv(tester), isTrue);
       },
     );
 
@@ -487,10 +566,8 @@ void main() {
         await tester.showKeyboard(_feld(0));
         await tester.pumpAndSettle();
 
-        // Zwei Schritte, weil der ERSTE das Sheet erst „dirty" macht: dabei
-        // tauscht `_DiscardDragGuard` seinen Knoten, der Teilbaum wird neu
-        // aufgebaut und `EditableText` repariert die Auswahl beim Fokussieren.
-        // Ab dem zweiten Schritt bleibt der kaputte Offset stehen.
+        // Ein Schritt aktiviert den Schutz vor Verwerfen, der zweite
+        // bearbeitet das bereits geänderte Gewicht.
         await _tippe(tester, _stepper(0, Icons.add_rounded));
         await _tippe(tester, _stepper(0, Icons.add_rounded));
 

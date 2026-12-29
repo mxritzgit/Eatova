@@ -18,6 +18,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eatova/src/app/eatova_home_page.dart';
 import 'package:eatova/src/app/home_store.dart';
+import 'package:eatova/src/l10n/l10n.dart' show deL10n;
+import 'package:eatova/src/models/meal_analysis_result.dart';
 import 'package:eatova/src/screens/trends_screen.dart';
 import 'package:eatova/src/services/health_service.dart';
 import 'package:eatova/src/services/trend_service.dart';
@@ -47,6 +49,17 @@ class _StepsHealth implements HealthService {
   Future<int?> readStepsOnDay(DateTime day) async => null;
 }
 
+class _LinkedNoSteps extends _StepsHealth implements HealthConnectAccess {
+  @override
+  HealthAuthState get authState => HealthAuthState.noData;
+  @override
+  Future<HealthSnapshot?> readSnapshot() async => null;
+  @override
+  void restoreConnection() {}
+  @override
+  Future<bool> openSettings() async => true;
+}
+
 HomeStore _storeOf(WidgetTester tester) =>
     (tester.state(find.byType(EatovaHomePage)) as HomePageDebugAccess)
         .debugStore;
@@ -62,6 +75,34 @@ Future<void> _pumpFrames(WidgetTester tester, {int frames = 12}) async {
 final DateTime _mittag = DateTime(2026, 8, 27, 12);
 
 void main() {
+  testWidgets('Trends unterscheidet eine leere Messreihe vom fehlenden Zugriff',
+      (tester) async {
+    await withClock(Clock.fixed(_mittag), () async {
+      await pumpLocalized(
+        tester,
+        EatovaHomePage(
+          healthService: _LinkedNoSteps(),
+          trendTotalsLoader: () async => const <TrendDayTotals>[],
+        ),
+        scaffold: false,
+        safeArea: false,
+      );
+      final store = _storeOf(tester);
+      await store.connectHealth();
+      expect(store.healthConnectLinked, isTrue);
+      expect(store.stepsForFoodDate(_mittag), isNull);
+      await store.addResultToDailyTotal(
+        MealAnalysisResult.quickEntry(name: 'Suppe', caloriesKcal: 350),
+      );
+      store.setTab(1);
+      await _pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('food-trends')));
+      await _pumpFrames(tester);
+      expect(find.text(deL10n.trendsStepsNoSource), findsNothing);
+      expect(find.text(deL10n.trendsStepsEmpty), findsOneWidget);
+    });
+  });
+
   testWidgets('die Trends aus der Schale rechnen mit dem Schritt-Bonus des '
       'Stores', (tester) async {
     await withClock(Clock.fixed(_mittag), () async {
@@ -111,6 +152,20 @@ void main() {
         erwartet,
         reason: 'ohne die Bonus-Quelle rechnen die Trends gegen das '
             'Basisziel, obwohl der Heute-Tab den Bonus zeigt (F7-05)',
+      );
+      final nextGoal = trends.kcalGoal + 100;
+      await store.applySettings(
+        newProfile: store.profile.copyWith(
+          manualEnergy: true,
+          dailyKcalGoal: nextGoal,
+        ),
+        notificationsEnabled: store.notificationsEnabled,
+      );
+      await _pumpFrames(tester);
+      expect(
+        tester.widget<TrendsScreen>(find.byType(TrendsScreen)).kcalGoal,
+        nextGoal,
+        reason: 'Ein geändertes Basisziel gilt auch in der offenen Ansicht',
       );
       expect(tester.takeException(), isNull);
     });

@@ -586,6 +586,15 @@ void main() {
           reason: 'nie still kuerzen; der Nutzer kuerzt selbst',
         );
         expect(find.text(deL10n.coachDictationLengthHint), findsOneWidget);
+        final attach = find.byKey(const ValueKey('coach-attach'));
+        final camera = find.byKey(const ValueKey('coach-camera'));
+        await tester.tap(attach);
+        await _frames(tester);
+        expect(camera, findsNothing, reason: 'Auch ein Foto sendet den Text');
+        await _type(tester, 'kurz');
+        await tester.tap(attach);
+        await _frames(tester);
+        expect(camera, findsOneWidget);
       });
     },
   );

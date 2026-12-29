@@ -17,6 +17,22 @@ import 'surfaces.dart';
 // Geometry 1:1 from the design mock; colors from [AppTokens].
 // ---------------------------------------------------------------------------
 
+/// Complete the route that started an asynchronous action. A reminder or
+/// another modal may now be on top. Never dismiss that newer route.
+/// Returns false when the original route can no longer take the result.
+bool finishOwnRoute(BuildContext context, [Object? result]) {
+  if (!context.mounted) return false;
+  final route = ModalRoute.of(context);
+  final navigator = route?.navigator;
+  if (route == null || navigator == null || !route.isActive) return false;
+  if (route.isCurrent) {
+    navigator.pop(result);
+  } else {
+    navigator.removeRoute(route, result);
+  }
+  return true;
+}
+
 /// The ONE close control of a sheet header: a 44 px [AppTokens.softFill]
 /// disc with an [AppTokens.inkMuted] glyph and no ring, drawn inside
 /// Material's 48 px touch target — the Food tab's round header button.
@@ -123,25 +139,12 @@ class SheetTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = sheetTitleStyle(context.t, compact: compact);
-    final scaler = textScaler ?? MediaQuery.textScalerOf(context);
-    return HeadingSemantics(
+    return HeadingSemantics.wrapping(
+      text,
       level: 1,
-      child: LayoutBuilder(
-        builder: (context, constraints) => Text(
-          text,
-          key: textKey,
-          textScaler: AppType.wholeWordScaler(
-            context,
-            text: text,
-            style: style,
-            scaler: scaler,
-            maxWidth: constraints.maxWidth,
-            minScaleFactor: 1,
-          ),
-          style: style,
-        ),
-      ),
+      style: sheetTitleStyle(context.t, compact: compact),
+      textKey: textKey,
+      textScaler: textScaler,
     );
   }
 }
@@ -782,9 +785,6 @@ class SheetHandle extends StatelessWidget {
 ///
 /// With [active] false no recognizer is registered at all, so a sheet with
 /// nothing to lose still drags away.
-///
-/// Two older private twins exist (`recipe_create_sheet.dart`,
-/// `meal_widgets_adjust.dart`); they predate this one and are unchanged.
 class SheetDismissGuard extends StatefulWidget {
   const SheetDismissGuard({
     super.key,

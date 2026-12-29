@@ -1,4 +1,4 @@
-// P2-01 (Review 2026-08-29): `FitnessRecipe.toMealResult` war der EINZIGE
+// P2-01 (Review 2026-08-29): `FitnessRecipe.toMealResultForServings` war der EINZIGE
 // Erzeuger eines MealAnalysisResult ohne Klemmung — `fromEdgeFunction`,
 // `fromOpenFoodFacts` und `manualEntry` rufen alle `clampMealName` & Co.
 // Ausgerechnet diese Funktion benennt `model_limits.dart` als
@@ -198,9 +198,9 @@ MealDescriptionDraft _boeserEntwurf() {
 }
 
 Map<String, MealAnalysisResult> _alleErzeuger() {
-  final ausRezept = _boesesRezept().toMealResult();
+  final ausRezept = _boesesRezept().toMealResultForServings(1);
   return <String, MealAnalysisResult>{
-    'FitnessRecipe.toMealResult': ausRezept,
+    'FitnessRecipe.toMealResultForServings': ausRezept,
     'MealDescriptionDraft.toResult': _boeserEntwurf().toResult(),
     // 'İ' (U+0130): would a full Unicode lowercase in `idFor` turn one
     // codepoint into two, the clamped name would outgrow the favorite_key.
@@ -277,13 +277,13 @@ Map<String, MealAnalysisResult> _alleErzeuger() {
 /// Jede Datei, die `MealAnalysisResult(` aufruft, mit der Begründung, warum
 /// sie geklemmte Werte liefert. Eine NEUE Datei muss hier eingetragen und in
 /// [_alleErzeuger] abgedeckt werden — genau der Schritt, der bei
-/// `toMealResult` fehlte.
+/// `toMealResultForServings` fehlte.
 const Map<String, String> _erzeugerDateien = <String, String>{
   'lib/src/models/meal_analysis_result.dart':
       'die Klasse selbst plus fromEdgeFunction/fromOpenFoodFacts/manualEntry/'
           'adjustedToGrams/adjustedToItems — alle in _alleErzeuger',
   'lib/src/models/fitness_recipe.dart':
-      'toMealResult, seit P2-01 geklemmt — in _alleErzeuger',
+      'toMealResultForServings, seit P2-01 geklemmt — in _alleErzeuger',
   'lib/src/services/meals_sync.dart':
       'mealResultFromJson liest zurueck, was vorher geschrieben wurde: die '
           'Zeile hat den Constraint bereits passiert, ein Clamp beim Lesen '
@@ -346,14 +346,14 @@ Set<String> _dateienMitErzeuger() {
 // ---------------------------------------------------------------------------
 
 void main() {
-  group('P2-01: toMealResult klemmt auf die logged_meals-Grenzen', () {
+  group('P2-01: toMealResultForServings klemmt auf die logged_meals-Grenzen', () {
     test('210-Codepunkte-Titel, Zahlen und Makros kommen geklemmt heraus', () {
       final rezept = _boesesRezept();
       // Vorbedingung: genau der Fall aus dem Befund — 30 Grapheme zu je 7
       // Codepunkten kommen durch `maxLength: 160` UND durch den 300er-Check.
       expect(charLength(rezept.title), 30 * 7);
 
-      final meal = rezept.toMealResult();
+      final meal = rezept.toMealResultForServings(1);
       expect(isValidMealName(meal.mealName), isTrue);
       expect(meal.caloriesKcal, LoggedMealLimits.caloriesKcalMax);
       expect(meal.estimatedGrams, LoggedMealLimits.estimatedGMax);
@@ -367,7 +367,7 @@ void main() {
     test('ein normales Katalogrezept bleibt Zeichen fuer Zeichen gleich', () {
       // Der Clamp darf nichts an gesunden Werten aendern.
       final rezept = recipeCatalogDe.first;
-      final meal = rezept.toMealResult();
+      final meal = rezept.toMealResultForServings(1);
       expect(meal.mealName, rezept.title);
       expect(meal.caloriesKcal, rezept.caloriesKcal);
       expect(meal.estimatedGrams, rezept.estimatedGrams);
@@ -429,7 +429,7 @@ void main() {
 
     test('jede Spalte der logged_meals-Zeile ist hier begruendet', () {
       expect(
-        _zeile(_boesesRezept().toMealResult()).keys.toSet(),
+        _zeile(_boesesRezept().toMealResultForServings(1)).keys.toSet(),
         _upsertSpalten.keys.toSet(),
         reason: 'Die Mahlzeit-Zeile schreibt eine Spalte, die diese Invariante '
             'nicht kennt — sie ist damit ungeprueft.',

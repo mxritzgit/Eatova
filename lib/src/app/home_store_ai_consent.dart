@@ -2,8 +2,7 @@ part of 'home_store.dart';
 
 /// AI consent part of [HomeStore] (review 2026-10-19): the account's cached
 /// consent decision in the encrypted cache. The decision itself lives in
-/// [AiTrustController]; the store only lends it the account slot, which
-/// sign-out and account deletion clear with every other slot.
+/// [AiTrustController]. An unsynced withdrawal survives sign-out only.
 mixin _HomeStoreAiConsentPart on _HomeStoreBase implements AiConsentCache {
   /// The account cache once the boot has opened it. A read right after the
   /// shell mounted waits for the opening instead of reporting "nothing".

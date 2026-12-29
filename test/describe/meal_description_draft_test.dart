@@ -264,6 +264,18 @@ void main() {
       expect(removed.removeItem(0).isLoggable, isFalse);
     });
 
+    test('einzelne Zeilen werden vor der Begrenzung auf Makros geprueft', () {
+      final line = _line(_nutella, _nutellaProduct).withGrams(1800);
+      final draft = MealDescriptionDraft(
+        meal: _meal([_nutella]),
+        items: [line],
+      );
+      expect(draft.caloriesKcal, 9702);
+      expect(draft.overflow, MealTotalOverflow.macros);
+      expect(draft.isLoggable, isFalse);
+      expect(line.toComponent().carbsG, 1000);
+    });
+
     test('toResult: Summen, Makros, Quelle der Schaetzung', () {
       final draft = MealDescriptionDraft(
         meal: _meal([_toast, _nutella]),
@@ -370,6 +382,24 @@ void main() {
       final implausible = draft(50);
       expect(implausible.items.first.hasEstimatedMacros, isFalse);
       expect(implausible.toResult().protein, '-');
+    });
+
+    test('gleiche Namen und Mengen umgehen den Makroabgleich nicht', () {
+      const replacement = DraftCandidate(
+        origin: DraftItemOrigin.product,
+        title: 'Toastbrot',
+        kcalPer100G: 260,
+        fatPer100G: 30,
+      );
+      final draft = MealDescriptionDraft(
+        meal: _meal([_toast, _nutella]),
+        items: [_line(_toast, replacement), _line(_nutella)],
+      );
+      // Same name, grams and kcal. Filling this product's missing macros
+      // from the estimate would exceed the allowed energy by a wide margin.
+      expect(draft.items.first.proteinG, isNull);
+      expect(draft.toResult().protein, '-');
+      expect(draft.toResult().carbs, '-');
     });
 
     test('toResult: nur Produkte -> Datenbank-Quelle', () {

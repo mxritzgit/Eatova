@@ -44,7 +44,7 @@ class _MealSlotPickerSheetState extends State<_MealSlotPickerSheet> {
     final saved = await widget.onSave(slot, servings);
     if (!mounted) return;
     setState(() => _saving = false);
-    if (saved) Navigator.of(context).pop((slot: slot, servings: servings));
+    if (saved) finishOwnRoute(context, (slot: slot, servings: servings));
   }
 
   @override
@@ -72,6 +72,9 @@ class _MealSlotPickerSheetState extends State<_MealSlotPickerSheet> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                SheetHandle(
+                  onDismiss: _saving ? null : () => Navigator.maybePop(context),
+                ),
                 // A one-line title centres on the close ring.
                 SheetHeader(
                   title: l10n.recipesWhenToLogTitle,
@@ -173,6 +176,8 @@ class _MealSlotButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.t;
+    final label = slot.label(context.l10n);
+    final style = AppType.ui(16, weight: FontWeight.w600, color: t.ink);
     return Semantics(
       button: true,
       enabled: onTap != null,
@@ -196,15 +201,22 @@ class _MealSlotButton extends StatelessWidget {
                   SlotIconTile(slot: slot),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: Text(
-                      slot.label(context.l10n),
-                      style: AppType.ui(
-                        16,
-                        weight: FontWeight.w600,
-                        color: t.ink,
+                    child: LayoutBuilder(
+                      builder: (context, box) => Text(
+                        label,
+                        style: style,
+                        textScaler: AppType.wholeWordScaler(
+                          context,
+                          text: label,
+                          style: style,
+                          scaler: MediaQuery.textScalerOf(context),
+                          maxWidth: box.maxWidth,
+                          minScaleFactor: 1,
+                        ),
                       ),
                     ),
                   ),
+                  const SizedBox(width: kSpace8),
                   Icon(
                     AppIcons.add,
                     color: t.accentText,

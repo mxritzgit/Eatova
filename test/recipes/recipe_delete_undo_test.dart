@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/fitness_recipe.dart';
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
@@ -76,11 +77,13 @@ class _Host extends StatelessWidget {
     required this.recipes,
     required this.onDelete,
     this.onPendingChanged,
+    this.isSessionCurrent,
     this.visible = true,
   });
 
   final List<FitnessRecipe> recipes;
   final Future<SyncDelivery> Function(String slug) onDelete;
+  final bool Function()? isSessionCurrent;
 
   /// Shell hook for the undo window (2026-09-02); null = not wired.
   final void Function(String slug, {required bool pending})? onPendingChanged;
@@ -97,6 +100,7 @@ class _Host extends StatelessWidget {
       onAddMeal: (MealAnalysisResult _, MealSlot __) {},
       initialUserRecipes: recipes,
       onDeleteRecipe: onDelete,
+      isSessionCurrent: isSessionCurrent,
       onDeletePendingChanged: onPendingChanged,
     ),
   );
@@ -214,8 +218,6 @@ void main() {
       '„Rückgängig" wirkt auch nach der Zeit, der Hook läuft beim Schließen', (
     tester,
   ) async {
-    tester.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(accessibleNavigation: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     final calls = <String>[];
     _pinViewport(tester);
@@ -232,6 +234,11 @@ void main() {
     await tester.pumpAndSettle();
 
     await _loesche(tester, 'user_weg');
+    // Turn the reader on during the ordinary timer. The second delete
+    // below starts with the reader already on.
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(accessibleNavigation: true);
+    await tester.pump();
     await _fristAblaufen(tester);
     expect(calls, isEmpty, reason: 'Der Toast steht noch, also die Frist.');
     await tester.tap(find.text('Rückgängig'));
@@ -297,6 +304,38 @@ void main() {
       ], reason: 'dispose() findet keine offene Löschung mehr vor.');
     },
   );
+
+  testWidgets('Fehlgeschlagener Commit zeigt das Rezept wieder, ein '
+      'Sitzungswechsel verwirft den Timer', (tester) async {
+    _pinViewport(tester);
+    final states = <bool>[];
+    var current = true;
+    var calls = 0;
+    await _pumpHost(
+      tester,
+      _Host(
+        recipes: [_rezept('user_weg')],
+        isSessionCurrent: () => current,
+        onPendingChanged: (_, {required bool pending}) {
+          states.add(pending);
+        },
+        onDelete: (_) async {
+          calls++;
+          throw StateError('storage failure');
+        },
+      ),
+    );
+    await _loesche(tester, 'user_weg');
+    await _fristAblaufen(tester);
+    expect(states, [true, false]);
+    expect(find.text(deL10n.commonLocalSaveFailed), findsOneWidget);
+    expect(find.byKey(const ValueKey('recipe-tile-user_weg')), findsOneWidget);
+    await _loesche(tester, 'user_weg');
+    current = false;
+    await _fristAblaufen(tester);
+    expect(calls, 1);
+    expect(states, [true, false, true]);
+  });
 
   testWidgets('nur eingereiht: nach der Frist folgt die ehrliche Meldung, '
       'das Bild bleibt', (tester) async {
@@ -487,6 +526,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     await _loesche(tester, 'user_b');
+    expect(calls, isEmpty, reason: 'A retains its original undo window.');
     expect(find.text('„B-Bowl" gelöscht.'), findsOneWidget);
     expect(
       find.text('„A-Bowl" gelöscht.'),

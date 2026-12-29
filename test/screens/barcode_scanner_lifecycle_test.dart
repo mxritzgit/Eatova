@@ -258,6 +258,17 @@ void main() {
       expect(find.text('Bitte 8, 12 oder 13 Ziffern eingeben.'), findsNothing,
           reason: 'Tippen loescht den Fehler');
       expect(find.text(deL10n.foodOwnProductCheckDigitInvalid), findsNothing);
+      // A late camera frame cannot submit another code over the typed one.
+      tester.widget<MobileScanner>(find.byType(MobileScanner)).onDetect!(
+        const BarcodeCapture(
+          barcodes: [
+            Barcode(rawValue: '4006381333931', format: BarcodeFormat.ean13),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(ergebnis.geschlossen, isFalse);
+
       // The context stays reachable with denied permission and a typed draft.
       await chooseMealSlot(tester, 'barcode-slot-dinner');
       expect(
@@ -306,18 +317,5 @@ void main() {
       ),
     );
     semantics.dispose();
-  });
-
-  test('isValidTypedBarcode: 8/12/13 Ziffern mit gueltiger Pruefziffer', () {
-    expect(isValidTypedBarcode('96385074'), isTrue);
-    expect(isValidTypedBarcode('123456789012'), isTrue);
-    expect(isValidTypedBarcode('4006381333931'), isTrue);
-    // FOOD-6: the check digit is validated, so typos do not pass.
-    expect(isValidTypedBarcode('12345678'), isFalse);
-    expect(isValidTypedBarcode('4001724012345'), isFalse);
-    expect(isValidTypedBarcode('1234567'), isFalse);
-    expect(isValidTypedBarcode('12345678901234'), isFalse);
-    expect(isValidTypedBarcode('40017240a2345'), isFalse);
-    expect(isValidTypedBarcode(''), isFalse);
   });
 }

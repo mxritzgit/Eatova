@@ -115,7 +115,11 @@ A trigger (`enforce_user_daily_row_cap`) bounds both per user and UTC day
 `ensureAiConsent` ([sheet](../lib/src/widgets/shared/ai_consent_sheet.dart),
 [controller](../lib/src/app/ai_trust.dart)): a grant counts only after this
 insert succeeded, a withdrawal takes effect on the device at once and is
-uploaded when the server is reachable. The Edge Functions do **not** check
+uploaded when the server is reachable. The encrypted, account-specific
+`pending_ai_withdrawal` slot survives sign-out until that account can
+retry. Resume and connectivity changes retry it. Account deletion clears
+it. An unreadable pending decision blocks adopting an older server grant.
+The Edge Functions do **not** check
 the consent yet, because builds released before it would break; enforcing it
 server-side (`analyze-meal`, `coach-chat`, `recipe-import` reading the latest
 `ai_consents` row) is a follow-up once those builds are retired. Both tables

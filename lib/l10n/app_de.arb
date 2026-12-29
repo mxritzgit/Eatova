@@ -543,11 +543,9 @@
       "title": { "type": "String" }
     }
   },
-  "recipesEmptyStateMessage": "Kein Rezept gefunden. Versuch eine andere Kategorie oder Suche.",
   "recipesNoResultTitle": "Kein Rezept gefunden",
   "recipesNoResultBody": "Versuch eine andere Kategorie oder Suche.",
   "recipesNoResultShowAll": "Alle Rezepte zeigen",
-  "recipesImagePlaceholderLabel": "REZEPT",
   "recipesOwnTitle": "Eigenes Rezept",
   "recipesBrandTitle": "Eatova Rezept",
   "recipesDeleteSemantics": "Rezept löschen",
@@ -619,7 +617,6 @@
   "recipesOptionalLabel": "optional",
   "recipesIngredientsHint": "Eine Zutat pro Zeile",
   "recipesSaveButtonLabel": "Rezept speichern",
-  "recipesPhotoPlaceholderLabel": "FOTO",
   "recipesYourPhoto": "Dein Foto",
   "recipesPhotoOfDish": "Foto vom Gericht",
   "recipesPhotoPreparing": "Foto wird vorbereitet…",
@@ -1036,7 +1033,7 @@
       "tracked": { "type": "int" }
     }
   },
-  "trendsMetricsNote": "Kennzahlen zählen nur vollständige Tage, also ab der Hälfte deines Tagesziels eingetragen; unvollständige Tage sind im Verlauf blass. Heute läuft noch und ist nur im Verlauf oben enthalten.",
+  "trendsMetricsNote": "Für Kalorien, Makros und Zielquote zählen nur abgeschlossene Tage, an denen du mindestens die Hälfte deines Kalorienziels eingetragen hast. Blasse Tagesbalken zeigen unvollständige Tage.",
   "trendsGoalBonusNote": "Ziel je Tag = Basisziel plus die an dem Tag durch Schritte verbrannten kcal — wie im Heute-Tab.",
   "@trendsGoalBonusNote": {
     "description": "Footnote under the trend metrics when at least one day in the window carries a step bonus."
@@ -1075,7 +1072,7 @@
   "trendsChartSemanticsLabel": "Kalorienverlauf",
   "trendsMacroAvgTitle": "Ø MAKROS PRO TAG",
   "trendsEmptyTitle": "Noch zu wenig Daten",
-  "trendsEmptyBody": "Trag deine Mahlzeiten an mindestens zwei Tagen ein,\num hier deinen Verlauf zu sehen.",
+  "trendsEmptyBody": "Für diesen Zeitraum gibt es noch keine Daten. Trag eine Mahlzeit ein oder wähle einen anderen Zeitraum.",
   "trendsErrorTitle": "Trends konnten nicht geladen werden",
   "trendsErrorBody": "Prüfe deine Internetverbindung und versuche es erneut.",
   "trendsRetryCta": "Erneut versuchen",
@@ -1297,7 +1294,6 @@
   "goalsFieldWeightGoal": "Gewichtsziel",
   "goalsGroupEnergyMacros": "Energie & Makros",
   "goalsFieldManual": "Von Hand festlegen",
-  "goalsManualSemanticLabel": "Energie & Makros manuell setzen",
   "goalsAutoNote": "Aus: kcal und Makros folgen Körper, Aktivität und Ziel.",
   "goalsManualOnNote": "An: kcal und Makros legst du selbst fest.",
   "goalsFieldKcalGoal": "Kcal Ziel",
@@ -1797,7 +1793,7 @@
   },
   "authCodeQuotaExhausted": "Der Mail-Versand ist gerade ausgelastet. Der nächste Versand ist voraussichtlich in ein paar Minuten möglich. Einen Code, der schon in deinem Postfach liegt, kannst du weiter eingeben.",
   "authCodeSendAnyway": "Nichts angekommen? Trotzdem versuchen",
-  "authCodeSendAnywayUsed": "Der Versuch lief schon — der Server lässt gerade wirklich keine Mail durch. Ein Code aus einer früheren Mail ist weiter gültig, sonst hilft nur warten.",
+  "authCodeSendAnywayUsed": "Du hast es bereits erneut versucht. Gib einen gültigen Code ein, falls du einen hast. Sonst warte, bis du wieder einen anfordern kannst.",
   "authCodeOfflineError": "Offline — der Server war nicht erreichbar. Bitte prüf deine Internetverbindung und versuch es erneut.",
   "authCodeResendCountdown": "Neuen Code in {sekunden} s anfordern",
   "@authCodeResendCountdown": {
@@ -2783,7 +2779,6 @@
   "mealPlanLoadError": "Der aktuelle Serverstand konnte nicht geladen werden. Gespeicherte Planungen bleiben sichtbar.",
   "mealPlanShoppingIntro": "Zutaten für noch nicht gegessene Mahlzeiten dieser Woche. Geänderte Mengen werden wieder abgewählt.",
   "mealPlanShoppingEmpty": "Die Liste sammelt die Zutaten der geplanten Mahlzeiten dieser Woche, die du noch nicht gegessen hast.",
-  "mealPlanUnquantified": "Mengen selbst prüfen",
   "mealPlanUnquantifiedHint": "Dieselbe Zutat aus mehreren Mahlzeiten steht in einer Zeile, darunter die Tage. Mengen aus Rezepttexten sind auf deine Portionen umgerechnet; wo das nicht geht, steht die Originalmenge dabei.",
   "mealPlanChooseRecipe": "Rezept auswählen",
   "mealPlanSearchRecipe": "Rezepte durchsuchen",
@@ -2830,7 +2825,6 @@
       }
     }
   },
-  "coachBriefMinutesUnit": "Min.",
   "coachBriefWish": "Wunsch oder Frage (optional)",
   "coachBriefWishHint": "z. B. knieschonend, ohne Sprünge",
   "coachBriefSelectedPlan": "Ausgewählter Plan",
@@ -3331,7 +3325,6 @@
   "recipeHistoryRestored": "Rezeptversion gespeichert.",
   "recipeHistoryVersion": "Version {revision}",
   "recipeHistoryDeleted": "Gelöscht",
-  "recipeHistoryEmpty": "Noch kein Rezeptverlauf vorhanden.",
   "recipeHistoryEmptyTitle": "Noch nichts wiederherzustellen",
   "recipeHistoryEmptyBody": "Wenn du eines deiner Rezepte änderst oder löschst, erscheint die frühere Version hier.",
   "recipeHistoryLoading": "Versionen werden geladen…",
@@ -3981,7 +3974,7 @@
   "trendsRangeMonthsSemantics": "Zeitraum {count} Monate",
   "@trendsRangeMonthsSemantics": {"placeholders": {"count": {"type": "int"}}},
   "trendsChartTitleWeekly": "Wochenschnitt",
-  "trendsWeeklyBarsNote": "Ab 90 Tagen steht ein Balken für eine Woche: Ø je vollständigem Tag dieser Woche.",
+  "trendsWeeklyBarsNote": "Ab 90 Tagen zeigt jeder Balken den Wochenschnitt. Für Schritte zählen alle abgeschlossenen Tage mit Messwert.",
   "trendsProteinGoalDays": "Proteinziel an {hit} von {tracked, plural, one{1 Tag} other{{tracked} Tagen}} erreicht",
   "@trendsProteinGoalDays": {"placeholders": {"hit": {"type": "int"}, "tracked": {"type": "int"}}},
   "trendsStepsTitle": "Ø SCHRITTE",
@@ -4049,6 +4042,7 @@
   "foodFavoriteEdit": "Bearbeiten",
   "@foodFavoriteEdit": {"description": "Action in an open favorite row: change its name and values without logging it."},
   "foodFavoriteSaved": "Favorit gespeichert",
+  "foodFavoriteConflict": "Dieses Lebensmittel ist schon gespeichert. Wähle einen anderen Namen.",
   "foodMacrosMissingEntries": "{count, plural, one{1 Eintrag} other{{count} Einträge}} ohne vollständige Makros",
   "@foodMacrosMissingEntries": {"placeholders": {"count": {"type": "int"}}},
   "todayMacroProgressValueAtLeast": "mindestens {value} von {goal} Gramm",

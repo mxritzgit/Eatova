@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
 import 'package:eatova/src/widgets/design/design.dart'
     show FieldCapsule, PrimaryActionButton;
@@ -95,6 +96,34 @@ void main() {
     await _tippe(tester, 'manual-meal-kcal100', '265');
     await tester.pump();
     expect(_saveButton(tester).onTap, isNotNull);
+  });
+
+  testWidgets('Große Portionen sperren bei zu vielen Kalorien oder Makros', (
+    tester,
+  ) async {
+    final halter = await _open(tester);
+    await _tippe(tester, 'manual-meal-name', 'Müsli');
+    await _tippe(tester, 'manual-meal-grams', '2000');
+    await _tippe(tester, 'manual-meal-kcal100', '600');
+    await tester.pump();
+    expect(_saveButton(tester).onTap, isNull);
+    expect(
+      find.text(deL10n.foodAddItemCaloriesRangeHint(0, 10000)),
+      findsOneWidget,
+    );
+
+    await _tippe(tester, 'manual-meal-kcal100', '500');
+    await _tippe(tester, 'manual-meal-carbs', '50,1');
+    await tester.pump();
+    expect(_saveButton(tester).onTap, isNull);
+    expect(find.text(deL10n.foodMacroRangeHint), findsOneWidget);
+    expect(find.byKey(const ValueKey('manual-meal-computed')), findsNothing);
+
+    await _tippe(tester, 'manual-meal-carbs', '50');
+    await tester.pump();
+    await _speichern(tester);
+    expect(halter.result?.caloriesKcal, 10000);
+    expect(halter.result?.carbs, '1000 g');
   });
 
   testWidgets('liefert das gerechnete Ergebnis samt Vorschau zurück', (

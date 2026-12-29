@@ -15,6 +15,10 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
   int _pendingWeightLogsDelta = 0;
   String? _pendingStatsRequestId;
   final Map<String, SyncOp> _inFlightOps = {};
+  // An unrelated local commit or manual retry can see a worker's shorter
+  // queue before the next foreground replay claims it. Keep those IDs
+  // until the associated cache rows have actually been published.
+  final Map<String, SyncOp> _workerChanges = {};
   Future<void> _localMutationTail = Future<void>.value();
   Future<void>? _outboxReplayFuture;
   Future<void>? _outboxReplayFollowUp;
@@ -35,7 +39,7 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
   Map<String, TrainingPlanHead> _trainingHeads = {};
   List<SyncOp>? _trainingAdoptionsSource;
   List<SyncOp> _trainingAdoptionsView = const [];
-  Future<void> _hydrateFromCache();
+  Future<void> _hydrateFromCache({List<SyncOp>? backgroundChanges});
   void _notifyRecipeSaveAcknowledged(SyncOp operation, LocalSyncResult result);
 
   void _observeLocalCommit(LocalMutationReceipt receipt) {
@@ -149,6 +153,17 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
       .whereType<SyncBlockedReason>()
       .firstOrNull;
 
+  void _rememberWorkerChanges(List<SyncOp> persisted) {
+    if (_outbox.isEmpty) return;
+    final byId = {for (final op in persisted) op.operationId: op};
+    for (final op in _outbox) {
+      final current = byId[op.operationId];
+      if (current == null || current.blockedReason != op.blockedReason) {
+        _workerChanges[op.operationId] = op;
+      }
+    }
+  }
+
   Future<void> syncPendingWrites({bool retryBlocked = false}) async {
     if (_outboxHydrationFailed) await _repairOutboxHydration();
     if (retryBlocked) {
@@ -165,8 +180,11 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
       // The store's own commit: a later snapshot must not take it for a
       // foreign one, even if the replay below commits nothing (claim held).
       if (receipt != null && !_disposed && !_trainingSessionEnded) {
+        _rememberWorkerChanges(receipt.previousOperations);
         _observeLocalCommit(receipt);
-        _mutate(() => _outbox = receipt.operations);
+        if (_workerChanges.isEmpty) {
+          _mutate(() => _outbox = receipt.operations);
+        }
       }
     }
     await _replayOutbox();
@@ -279,21 +297,22 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
     );
   }
 
-  void _ensureMutationActive() {
+  /// Deferred actions and mutations must still belong to this session.
+  bool get sessionActive {
     if (_disposed || _trainingSessionEnded || (_cache?.isClosed ?? false)) {
-      throw StateError('Account session ended');
+      return false;
     }
     final owner = sync?.client.auth.currentUser;
-    if (owner != null && owner.id != sync?.userId) {
-      throw StateError('Account session ended');
-    }
-    if (_boundSyncSessionId != null &&
-        _boundSyncSessionId !=
+    if (owner != null && owner.id != sync?.userId) return false;
+    return _boundSyncSessionId == null ||
+        _boundSyncSessionId ==
             syncSessionIdFromAccessToken(
               sync?.client.auth.currentSession?.accessToken ?? '',
-            )) {
-      throw StateError('Account session ended');
-    }
+            );
+  }
+
+  void _ensureMutationActive() {
+    if (!sessionActive) throw StateError('Account session ended');
   }
 
   /// Without [awaitDelivery] the call returns after the local commit; replay
@@ -328,6 +347,7 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
           resolvedTrainingHead: resolvedTrainingHead,
         );
         _ensureMutationActive();
+        _rememberWorkerChanges(receipt.previousOperations);
         _observeLocalCommit(receipt);
         _outbox = receipt.operations;
       }
@@ -426,7 +446,8 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
 
   void _scheduleOutboxRetry() {
     if (_disposed || sync == null) return;
-    if (!_outbox.any((op) => op.blockedReason == null) &&
+    if (_workerChanges.isEmpty &&
+        !_outbox.any((op) => op.blockedReason == null) &&
         _pendingMealsDelta == 0 &&
         _pendingWeightLogsDelta == 0) {
       return;
@@ -493,9 +514,20 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
       } else if (debugCache == null) {
         return;
       }
-      _outbox = await cache.readSyncOperations(
+      final previous = _outbox;
+      final pending = await cache.readSyncOperations(
         guards: claim?.guards ?? const {},
       );
+      if (_disposed || _trainingSessionEnded) return;
+      if (identical(previous, _outbox)) _rememberWorkerChanges(pending);
+      if (_workerChanges.isNotEmpty) {
+        final changed = _workerChanges.values.toList(growable: false);
+        await _hydrateFromCache(backgroundChanges: changed);
+        for (final op in changed) {
+          _workerChanges.remove(op.operationId);
+        }
+      }
+      if (identical(previous, _outbox)) _outbox = pending;
       while (attempted.length < 20) {
         if (_disposed || _trainingSessionEnded) return;
         // A lease lost mid-pass (e.g. the app was suspended past it) ends the
@@ -615,13 +647,23 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
       }
     }
     if (_disposed || _trainingSessionEnded) return;
+    if (_outbox.isEmpty && _workerChanges.isEmpty) {
+      // A reconnect or a background worker may drain the queue before the
+      // old timer fires. A later outage starts its own retry interval.
+      _outboxRetryTimer?.cancel();
+      _outboxRetryTimer = null;
+      _outboxRetryAttempt = 0;
+      _syncHintShown = false;
+      _failedSyncEntities.clear();
+      _syncHintOnFailure.clear();
+      return;
+    }
     if (succeeded) {
       _outboxRetryAttempt = 0;
-      if (_outbox.isEmpty) _syncHintShown = false;
     } else if (vomTimer) {
       _bumpRetryStage();
     }
-    if (_outbox.isNotEmpty) _scheduleOutboxRetry();
+    _scheduleOutboxRetry();
   }
 
   void _adoptSyncResult(SyncOp op, LocalSyncResult result) {
@@ -725,8 +767,7 @@ mixin _HomeStoreSyncPart on _HomeStoreBase {
         }
       }
       _applyPendingOpsToState();
-      dailyConsumedKcal = consumedKcalForFoodDate(clock.now());
-      macroProgress = macroProgressForFoodDate(clock.now());
+      _refreshTodayMealTotals();
       _invalidateTrendWindow();
     });
   }

@@ -15,3 +15,9 @@ double scaledWidth(BuildContext context, double base, {double? max}) {
   final scaler = MediaQuery.textScalerOf(context);
   return scaler.scale(base).clamp(base, max ?? base * 1.5);
 }
+
+/// Use shorter hints and full-width rows when icons and the enlarged text
+/// would otherwise compete for the same space.
+bool narrowWithLargeText(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < 380 &&
+    MediaQuery.textScalerOf(context).scale(14) > 21;

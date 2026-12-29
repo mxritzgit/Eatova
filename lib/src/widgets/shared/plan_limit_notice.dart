@@ -110,7 +110,7 @@ bool notePlanLimitHit(
   PlanLimitHit hit,
 ) {
   final controller = _stillSignedIn(context, account);
-  if (controller == null) return false;
+  if (controller == null || planLimitInForce(hit) == null) return false;
   controller.noteLimitHit(hit);
   return hit.offersPremium && controller.takeUpsell(hit.feature);
 }
@@ -124,7 +124,9 @@ void noteMealAnalysisUsage(
   Object answer,
 ) {
   final usage = mealAnalysisUsageOf(answer);
-  if (usage == null) return;
+  // The server charged the bucket before the analysis ran. It may have
+  // reset while the photo was still being processed.
+  if (usage == null || usage.resetAt?.isAfter(clock.now()) == false) return;
   _stillSignedIn(
     context,
     account,

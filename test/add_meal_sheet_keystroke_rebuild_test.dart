@@ -336,7 +336,7 @@ void main() {
   testWidgets('die Lupen-Freischaltung endet mit dem nächsten Zeichen', (
     tester,
   ) async {
-    await _pumpe(tester, _StubProduktdienst(_einTreffer));
+    final l10n = (await _pumpe(tester, _StubProduktdienst(_einTreffer))).l10n;
     final zaehler = _Neubauten(tester);
 
     await _tippe(tester, 'Ei', zaehler);
@@ -356,10 +356,17 @@ void main() {
 
     // Zurück unter _searchMinChars.
     await _tippe(tester, 'E', zaehler);
+    await tester.pumpAndSettle();
     expect(_manuellZeile(), findsOneWidget);
+    final position = tester.getTopLeft(_manuellZeile());
+    await tester.tap(find.byKey(const ValueKey('kcal-product-search-button')));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.foodSearchMinCharsHint), findsOneWidget);
+    expect(tester.getTopLeft(_manuellZeile()), position);
 
     // Wieder zwei Zeichen, diesmal ohne Lupe: der Widerruf muss halten.
     await _tippe(tester, 'Ei', zaehler);
+    expect(find.text(l10n.foodSearchMinCharsHint), findsNothing);
     expect(
       _manuellZeile(),
       findsOneWidget,

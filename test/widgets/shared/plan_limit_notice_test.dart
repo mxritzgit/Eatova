@@ -463,7 +463,8 @@ void main() {
 
   testWidgets('"Heute noch n KI-Analysen" ab 2 verbleibenden, auch aus der '
       'Antwort eines Scans, nur fuer das fragende Konto', (tester) async {
-    await withClock(Clock.fixed(kPlanDay), () async {
+    var now = kPlanDay;
+    await withClock(Clock(() => now), () async {
       for (final (used, shown) in <(int, bool)>[(1, true), (0, false)]) {
         final controller = await subscriptionController(
           log: FakeSubscriptionLog(
@@ -480,7 +481,12 @@ void main() {
 
       // A successful scan reports the bucket (`rateLimit.userDay`) to the
       // account that asked; after an account switch, to nobody.
-      for (final switched in <bool>[false, true]) {
+      for (final (switched, late) in [
+        (false, false),
+        (true, false),
+        (false, true),
+      ]) {
+        now = kPlanDay;
         final asker = await subscriptionController(
           log: FakeSubscriptionLog(plan: planOf(PlanTier.free)),
         );
@@ -509,6 +515,7 @@ void main() {
           safeArea: false,
         );
         if (switched) binding.bind(other);
+        if (late) now = _reset;
         answer.complete(
           parseAnalyzeMealResponse(
             200,
@@ -525,7 +532,11 @@ void main() {
                 'items': <Object?>[],
               },
               'rateLimit': <String, Object?>{
-                'userDay': <String, Object?>{'limit': 3, 'remaining': 2},
+                'userDay': <String, Object?>{
+                  'limit': 3,
+                  'remaining': 2,
+                  'resetAt': _reset.toIso8601String(),
+                },
               },
             }),
           ),
@@ -534,8 +545,8 @@ void main() {
         const left = PlanFeature.mealAnalysis;
         expect(
           asker.plan.remaining(left),
-          switched ? 3 : 2,
-          reason: switched ? 'nach Kontowechsel' : 'gleiches Konto',
+          switched || late ? 3 : 2,
+          reason: 'switched: $switched, late: $late',
         );
         expect(
           other.plan.remaining(left),

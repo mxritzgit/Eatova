@@ -25,6 +25,9 @@ mixin _HomeStoreProfilePart
   bool _onboardingDone = false;
   Future<void>? _onboardingCompletion;
   int _notificationRevision = 0;
+  // A passive permission refresh also advances the revision, even when
+  // only the weigh-in reminder is known yet.
+  bool _dailyReminderChosen = false;
   int? _notificationOptInRevision;
 
   bool _notificationRequestIsCurrent(int revision) =>
@@ -118,21 +121,22 @@ mixin _HomeStoreProfilePart
     if (cache == null) return;
     // C4: time and card answer first, so the first plan uses the chosen time.
     await _loadReminderPreferences(cache);
-    // Hydration may finish after a user has already changed the preference.
-    if (_disposed || _notificationSessionEnded || _notificationRevision != 0) {
-      return;
-    }
+    if (_disposed || _notificationSessionEnded) return;
+    final storedDaily = await cache.readNotificationsEnabled() ?? false;
+    final storedWeighIn = await cache.readWeighInReminderEnabled();
+    if (_disposed || _notificationSessionEnded) return;
+    // A choice during boot owns only its own reminder. The other one
+    // still needs to join the schedule, which replaces both sets of IDs.
     final revision = _notificationRevision;
-    final weighInRevision = _weighInRevision;
-    final enabled = await cache.readNotificationsEnabled() ?? false;
-    final weighIn = await cache.readWeighInReminderEnabled();
-    if (!_notificationRequestIsCurrent(revision)) return;
+    final enabled = storedDaily && !_dailyReminderChosen;
+    final weighIn = storedWeighIn && _weighInRevision == 0;
     // Opted in before the card existed: the card has nothing to offer.
     if (enabled) unawaited(_markReminderPromptAnswered());
     // No opt-in -> the OS is never asked for permission. P2-02: but what an
     // earlier account on this device scheduled is still cancelled. The gate
     // cancels on every session end it sees; this covers one it did not.
     if (!enabled && !weighIn) {
+      if (revision != 0 || _weighInRevision != 0) return;
       try {
         await _cancelStaleSchedules();
       } catch (e, st) {
@@ -147,9 +151,26 @@ mixin _HomeStoreProfilePart
       context: 'notifications-cold-start',
       revision: revision,
       daily: enabled,
-      // A weigh-in choice made during the read stands.
-      weighIn: weighIn && weighInRevision == _weighInRevision,
+      weighIn: weighIn,
     );
+    // A newer request can invalidate the boot probe itself. Recover
+    // untouched choices the new request did not know about.
+    if (_disposed || _notificationSessionEnded || revision == _notificationRevision) {
+      return;
+    }
+    final missingDaily = enabled && !_dailyReminderChosen &&
+        _reminderState == ReminderState.off;
+    final missingWeighIn = weighIn && _weighInRevision == 0 &&
+        _weighInState == ReminderState.off;
+    if (missingDaily || missingWeighIn) {
+      await _syncWithOsGuarded(
+        cache,
+        context: 'notifications-cold-start',
+        revision: _notificationRevision,
+        daily: missingDaily,
+        weighIn: missingWeighIn,
+      );
+    }
   }
 
   /// init + OS re-check, fenced (F7-12 / F1-09): a PlatformException from the
@@ -172,7 +193,12 @@ mixin _HomeStoreProfilePart
       _syncNotificationLocale();
       await notificationService.init();
       if (!_notificationRequestIsCurrent(revision)) return;
-      await _applyOsPermission(cache, revision, daily: daily, weighIn: weighIn);
+      await _applyOsPermission(
+        cache,
+        revision,
+        daily: daily,
+        weighInRevision: weighIn ? weighInRevision : null,
+      );
     } catch (e, st) {
       unawaited(CrashReporter.capture(e, st, context: context));
       if (!_notificationRequestIsCurrent(revision)) return;
@@ -200,13 +226,13 @@ mixin _HomeStoreProfilePart
     LocalCache cache,
     int revision, {
     required bool daily,
-    required bool weighIn,
+    required int? weighInRevision,
   }) async {
-    final weighInRevision = _weighInRevision;
+    // A choice during init, the probe or the daily cache write wins.
+    bool applyWeighIn() => weighInRevision == _weighInRevision;
     final granted = await _osDeliversNotifications();
     if (!_notificationRequestIsCurrent(revision)) return;
-    // A weigh-in choice made during the read carries its own answer.
-    final applyWeighIn = weighIn && weighInRevision == _weighInRevision;
+    if (!daily && !applyWeighIn()) return;
 
     if (granted == null) {
       // Unknown (service without probe): claim nothing, invalidate nothing.
@@ -215,27 +241,17 @@ mixin _HomeStoreProfilePart
       return;
     }
 
-    if (granted) {
-      if (daily) _setReminderState(ReminderState.active);
-      if (applyWeighIn) _setWeighInState(ReminderState.active);
-      if (daily) await cache.writeNotificationsEnabled(true);
-      if (applyWeighIn) await cache.writeWeighInReminderEnabled(true);
+    // Only an OS grant can persist an active reminder.
+    final state = granted ? ReminderState.active : ReminderState.blocked;
+    if (daily) _setReminderState(state);
+    if (applyWeighIn()) _setWeighInState(state);
+    if (daily) await cache.writeNotificationsEnabled(granted);
+    if (!_notificationRequestIsCurrent(revision)) return;
+    if (applyWeighIn()) {
+      await cache.writeWeighInReminderEnabled(granted);
       if (!_notificationRequestIsCurrent(revision)) return;
-      await _rescheduleStreakReminder();
-      return;
     }
-
-    // Third state: the user WANTS reminders, the OS refuses. The persisted
-    // flag claims "active" and is provably wrong, so it falls — otherwise the
-    // next cold start plans into the void again.
-    if (daily) _setReminderState(ReminderState.blocked);
-    if (applyWeighIn) _setWeighInState(ReminderState.blocked);
-    if (daily) await cache.writeNotificationsEnabled(false);
-    if (applyWeighIn) await cache.writeWeighInReminderEnabled(false);
-    if (!_notificationRequestIsCurrent(revision) || !(daily || applyWeighIn)) {
-      return;
-    }
-    await _cancelReminderNudges();
+    await _replanOrCancelNudges();
   }
 
   /// Reminder paths cancel the nudges only, so a running rest alert survives
@@ -307,6 +323,7 @@ mixin _HomeStoreProfilePart
 
   Future<void> _setNotificationsEnabled(bool enabled) async {
     if (_disposed || _notificationSessionEnded) return;
+    _dailyReminderChosen = true;
     // A later user choice wins over every earlier permission request/probe.
     final revision = ++_notificationRevision;
     _notificationOptInRevision = enabled ? revision : null;
@@ -393,9 +410,7 @@ mixin _HomeStoreProfilePart
         ...planWeighInReminders(
           now,
           l10n: _l10n,
-          weighedToday: weightLog.entries.any(
-            (entry) => startOfDay(entry.timestamp.toLocal()) == today,
-          ),
+          weighedToday: _weighedToday(weightLog, today),
         ),
     ]);
   }
@@ -579,6 +594,7 @@ mixin _HomeStoreProfilePart
     if (sync != null && !_hydratedFromRealSource) {
       throw StateError('Profile storage is not ready');
     }
+    final previousGoal = profile.dailyKcalGoal;
     await _commitSyncIntents([
       SyncOp.profileUpsert(newProfile),
     ], publish: () => profile = newProfile);
@@ -586,6 +602,8 @@ mixin _HomeStoreProfilePart
     // save leaves the form open and must not apply a draft reminder choice.
     if (notificationsEnabled != this.notificationsEnabled) {
       unawaited(_setNotificationsEnabled(notificationsEnabled));
+    } else if (notificationsEnabled) {
+      _rescheduleForGoalChange(previousGoal);
     }
   }
 

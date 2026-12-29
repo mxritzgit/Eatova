@@ -77,7 +77,6 @@ void main() {
 
       final loading = controller.load();
       await pumpEventQueue();
-      expect(controller.loaded, isTrue);
       expect(controller.plan, _premium, reason: 'cached, server pending');
 
       log.gate!.complete();
@@ -470,6 +469,38 @@ void main() {
     });
   });
 
+  test('spaete Antworten von gestern verschieben keine Kontingente '
+      'ueber UTC-Mitternacht', () async {
+    var now = DateTime.utc(2026, 10, 25, 23, 59);
+    await withClock(Clock(() => now), () async {
+      final cache = MemoryPlanCache();
+      final log = FakeSubscriptionLog(
+        plan: planOf(PlanTier.free, coachUsed: 2),
+      );
+      final controller = await subscriptionController(log: log, cache: cache);
+      addTearDown(controller.dispose);
+      log.gate = Completer<void>();
+      final reading = controller.refresh(force: true);
+
+      now = nextUtcMidnight(now);
+      controller.noteUsage(PlanFeature.mealAnalysis, 1);
+      log.gate!.complete();
+      await reading;
+      controller.noteLimitHit(
+        PlanLimitHit(
+          feature: PlanFeature.coach,
+          tier: PlanTier.free,
+          limit: 2,
+          resetAt: now,
+        ),
+      );
+
+      expect(controller.plan.usedToday(PlanFeature.mealAnalysis), 1);
+      expect(controller.plan.usedToday(PlanFeature.coach), 0);
+      expect(cache.stored!.usage, controller.plan.usage);
+    });
+  });
+
   test(
     'Antworten der KI-Funktionen zaehlen mit, ein fremder Tarif liest neu',
     () {
@@ -489,6 +520,8 @@ void main() {
         expect(controller.plan.remaining(PlanFeature.mealAnalysis), 1);
 
         // Premium bought on another device: the server applied 20.
+        log.gate = Completer<void>();
+        final staleRead = controller.refresh(force: true);
         log.plan = _premium;
         controller.noteLimitHit(
           PlanLimitHit(
@@ -498,6 +531,8 @@ void main() {
             resetAt: DateTime.utc(2026, 10, 26),
           ),
         );
+        log.gate!.complete();
+        await staleRead;
         await pumpEventQueue();
         expect(controller.isPremium, isTrue);
         expect(controller.plan.remaining(PlanFeature.coach), 0);

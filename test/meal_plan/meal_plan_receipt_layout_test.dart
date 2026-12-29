@@ -4,6 +4,7 @@
 
 import 'package:clock/clock.dart';
 import 'package:eatova/src/app/home_store.dart';
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/fitness_recipe.dart';
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/planned_meal.dart';
@@ -170,6 +171,21 @@ void main() {
         await tester.ensureVisible(row);
         await tester.pumpAndSettle();
         _expectWordBreaks(tester, row, 'detail at $width × $scale');
+        if (scale == 2) {
+          await tester.tap(row);
+          await tester.pumpAndSettle();
+          final stamp = _key('shopping-receipt-stamp');
+          await tester.ensureVisible(stamp);
+          await tester.pumpAndSettle();
+          for (final label in [
+            deL10n.mealPlanReceiptItems,
+            deL10n.mealPlanReceiptOpen,
+          ]) {
+            final printed = tester.getRect(find.text(label.toUpperCase()));
+            expect(printed.overlaps(tester.getRect(stamp)), isFalse,
+                reason: 'The stamp must leave $label readable');
+          }
+        }
         expect(tester.takeException(), isNull);
       });
     });

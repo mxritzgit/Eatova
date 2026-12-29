@@ -240,29 +240,36 @@ class _MealPlanScreenState extends State<MealPlanScreen> {
   /// The planned recipe, read-only, with its ingredients for the planned
   /// servings: it is eaten here, through the plan, never from the detail.
   /// Its cooking mode ends with the same [_eat].
-  void _openRecipe(PlannedMeal plan) => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => RecipeDetailScreen(
-        recipe: plan.recipe,
-        servings: plan.servings,
-        showAddAction: false,
-        onAddMeal: (_, _) {},
-        avoidances: store.profile.foodAvoidances,
-        onEatPlanned: plan.isEaten || _plannedKcal(plan, context.l10n) == null
-            ? null
-            : () async {
-                PlannedMeal? current() => store.plannedMeals
-                    .where((p) => p.id == plan.id)
-                    .firstOrNull;
-                // The entry as it is now: edited or eaten while cooking.
-                final entry = current();
-                if (!mounted || entry == null) return false;
-                if (!entry.isEaten) await _eat(entry);
-                return current()?.isEaten ?? false;
-              },
+  void _openRecipe(PlannedMeal plan) {
+    final owner = store;
+    bool sessionCurrent() =>
+        mounted && identical(owner, store) && owner.sessionActive;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RecipeDetailScreen(
+          recipe: plan.recipe,
+          servings: plan.servings,
+          showAddAction: false,
+          onAddMeal: (_, _) {},
+          isSessionCurrent: sessionCurrent,
+          avoidances: owner.profile.foodAvoidances,
+          onEatPlanned: plan.isEaten || _plannedKcal(plan, context.l10n) == null
+              ? null
+              : () async {
+                  PlannedMeal? current() => owner.plannedMeals
+                      .where((p) => p.id == plan.id)
+                      .firstOrNull;
+                  // The entry as it is now: edited or eaten while cooking.
+                  if (!sessionCurrent()) return false;
+                  final entry = current();
+                  if (entry == null) return false;
+                  if (!entry.isEaten) await _eat(entry);
+                  return sessionCurrent() && current()?.isEaten == true;
+                },
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   /// The receipt note's link: the plan behind [planId], if it is still there.
   void _openPlannedRecipe(String planId) {
@@ -969,7 +976,10 @@ class _MealPlanScreenState extends State<MealPlanScreen> {
           for (final section in sections) ...[const _ReceiptRule(), section],
           const _ReceiptRule(doubled: true),
           _ReceiptTotals(done: done, total: total),
-          _ReceiptFooter(seed: localDayKey(_week)),
+          _ReceiptFooter(
+            seed: localDayKey(_week),
+            complete: total > 0 && done == total,
+          ),
         ],
       ),
     );

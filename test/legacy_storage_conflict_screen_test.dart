@@ -79,6 +79,8 @@ void main() {
         tester,
         home,
         locale: const Locale('en'),
+        surfaceSize: const Size(320, 568),
+        textScale: 2,
         scaffold: false,
         safeArea: false,
       );
@@ -99,7 +101,11 @@ void main() {
       );
       expect(find.byKey(const ValueKey('screen-onboarding')), findsNothing);
       expect(server.requests, isEmpty);
-      await tester.tap(find.byKey(const ValueKey('boot-unanswered-retry')));
+      final retry = find.byKey(const ValueKey('boot-unanswered-retry'));
+      await tester.ensureVisible(retry);
+      await tester.pump();
+      expect(retry.hitTestable(), findsOneWidget);
+      await tester.tap(retry);
       expect(store.bootLoadInFlight, isTrue);
       await pumpUntilComplete(
         tester,

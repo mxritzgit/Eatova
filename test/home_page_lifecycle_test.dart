@@ -14,17 +14,25 @@
 // The lifecycle callback is invoked directly on the state — what
 // WidgetsBinding does, without replaying the state-machine prelude.
 
+import 'dart:convert';
+
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:supabase/supabase.dart';
 
+import 'package:eatova/src/app/ai_trust.dart';
 import 'package:eatova/src/app/eatova_home_page.dart';
 import 'package:eatova/src/app/home_store.dart';
+import 'package:eatova/src/services/eatova_sync.dart';
 import 'package:eatova/src/services/health_service.dart';
 import 'package:eatova/src/services/local_cache.dart';
 import 'package:eatova/src/services/notification_service.dart';
 
 import 'support/harness.dart';
+import 'support/sync_session_fixture.dart';
 
 /// Health double with a countable read path. [authState] moves on EVERY
 /// `readSnapshot()`, exactly as in the real AppleHealthService — that is what
@@ -135,6 +143,65 @@ final _dienstagFrueh = DateTime(2026, 6, 2, 8, 0);
 final _dienstag = DateTime(2026, 6, 2);
 
 void main() {
+  testWidgets('Resume überträgt einen ausstehenden KI-Widerruf genau einmal',
+      (tester) async {
+    await withClock(Clock.fixed(_montagAbend), () async {
+      final binding = AiTrustBinding();
+      final attempts = <Object?>[];
+      final transport = MockClient((req) async {
+        const headers = {'content-type': 'application/json'};
+        if (req.url.path.endsWith('/ai_consents') && req.method == 'POST') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          attempts.add(body['granted']);
+          if (attempts.length == 1) throw http.ClientException('offline');
+          return http.Response(
+            jsonEncode({...body, 'created_at': '2026-06-01T21:00:00Z'}),
+            201,
+            headers: headers,
+            request: req,
+          );
+        }
+        return http.Response('[]', 200, headers: headers, request: req);
+      });
+      // Supabase's JSON isolate needs a real event loop through disposal.
+      late final SupabaseClient client;
+      await tester.runAsync(() async {
+        client = SupabaseClient(
+          'https://ci.invalid',
+          'ci-dummy-key',
+          authOptions: const AuthClientOptions(autoRefreshToken: false),
+          httpClient: transport,
+        );
+        await signInSyncFixture(client, 'owner');
+      });
+      addTearDown(client.dispose);
+      await pumpLocalized(
+        tester,
+        AiTrustScope(
+          binding: binding,
+          child: EatovaHomePage(
+            sync: EatovaSync.forUser(client, 'owner'),
+            debugCache: LocalCache(InMemoryKeyValueStore(), 'owner'),
+          ),
+        ),
+        scaffold: false,
+        safeArea: false,
+      );
+      await tester.pumpAndSettle();
+      final trust = binding.controller!;
+      expect(await trust.withdraw(), isFalse);
+      expect(trust.record?.pendingUpload, isTrue);
+      _resume(tester);
+      await tester.pumpAndSettle();
+      expect(trust.record?.pendingUpload, isFalse);
+      expect(trust.allowsAi, isFalse);
+      _resume(tester);
+      await tester.pumpAndSettle();
+      expect(attempts, [false, false]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
   group('B4 — Tageswechsel beim Resume', () {
     testWidgets('der Resume rueckt den Store auf den heutigen Tag vor',
         (tester) async {

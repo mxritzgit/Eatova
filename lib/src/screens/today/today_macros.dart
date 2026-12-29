@@ -5,6 +5,7 @@ import '../../models/day_nutrition.dart';
 import '../../theme/app_tokens.dart';
 import '../../widgets/common/lively.dart';
 import '../../widgets/common/motion.dart';
+import '../../widgets/design/design.dart' show listRowStacked;
 import 'today_texts.dart';
 
 /// Three macro tiles (dark redesign): dot and name, eaten against the goal, a
@@ -60,9 +61,11 @@ class TodayMacros extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           const gap = 10.0;
-          // Tile content width: a third minus the gaps, 12 px padding and the
-          // 1 px border on each side.
-          final inner = (constraints.maxWidth - 2 * gap) / 3 - 26;
+          // At large text give the name, goal and remaining grams a full
+          // row. The padding and border take 13 px on each side.
+          final vertical = listRowStacked(context);
+          final width = constraints.maxWidth;
+          final inner = (vertical ? width : (width - 2 * gap) / 3) - 26;
           final scaler = MediaQuery.textScalerOf(context);
           // One decision for all three tiles keeps their heights equal: the
           // tiles share one structure, so equal content gives equal height.
@@ -70,24 +73,30 @@ class TodayMacros extends StatelessWidget {
             (s) =>
                 _inlineWidth(s, scaler, _valueStyle(t), _goalStyle(t)) > inner,
           );
-          return Row(
+          Widget tile(_MacroSpec spec) => TodayMacroTile(
+            label: spec.label,
+            shortLabel: spec.shortLabel,
+            value: spec.value,
+            goal: spec.goal,
+            left: spec.left,
+            color: spec.color,
+            stackValue: stack,
+            atLeast: spec.atLeast,
+          );
+          return Flex(
             key: const ValueKey('today-macros-card'),
-            crossAxisAlignment: CrossAxisAlignment.start,
+            direction: vertical ? Axis.vertical : Axis.horizontal,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: vertical
+                ? CrossAxisAlignment.stretch
+                : CrossAxisAlignment.start,
             children: <Widget>[
               for (var i = 0; i < tiles.length; i++) ...<Widget>[
-                if (i > 0) const SizedBox(width: gap),
-                Expanded(
-                  child: TodayMacroTile(
-                    label: tiles[i].label,
-                    shortLabel: tiles[i].shortLabel,
-                    value: tiles[i].value,
-                    goal: tiles[i].goal,
-                    left: tiles[i].left,
-                    color: tiles[i].color,
-                    stackValue: stack,
-                    atLeast: tiles[i].atLeast,
-                  ),
-                ),
+                if (i > 0) const SizedBox(width: gap, height: gap),
+                if (vertical)
+                  tile(tiles[i])
+                else
+                  Expanded(child: tile(tiles[i])),
               ],
             ],
           );
@@ -200,9 +209,10 @@ class TodayMacroTile extends StatelessWidget {
     final l10n = context.l10n;
     final fraction = goal <= 0 ? 0.0 : (value / goal).clamp(0.0, 1.0);
     final over = value - goal;
-    final rest = left > 0 || over <= 0
-        ? l10n.todayMacroLeft(left)
-        : l10n.todayMacroOver(over);
+    // Missing grams can only reduce the remainder or increase the excess.
+    final rest = over > 0
+        ? '${atLeast ? '≥' : ''}${l10n.todayMacroOver(over)}'
+        : '${atLeast && left > 0 ? '≤' : ''}${l10n.todayMacroLeft(left)}';
     final number = CountingText(
       value: value.toDouble(),
       format: (v) => TodayMacros._number(v.round(), atLeast),
@@ -221,8 +231,9 @@ class TodayMacroTile extends StatelessWidget {
     return Semantics(
       container: true,
       label: label,
-      value:
-          '${atLeast ? l10n.todayMacroProgressValueAtLeast(value, goal) : l10n.todayMacroProgressValue(value, goal)}, $rest',
+      value: atLeast
+          ? l10n.todayMacroProgressValueAtLeast(value, goal)
+          : '${l10n.todayMacroProgressValue(value, goal)}, $rest',
       child: ExcludeSemantics(
         child: Container(
           padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
@@ -276,7 +287,11 @@ class TodayMacroTile extends StatelessWidget {
                       alignment: Alignment.centerLeft,
                       child: number,
                     ),
-                    goalText,
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: goalText,
+                    ),
                   ],
                 )
               else

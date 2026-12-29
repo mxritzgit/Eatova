@@ -29,14 +29,13 @@ class _StepsHealth implements HealthService {
   bool foregroundOnly = false;
 
   @override
-  HealthAuthState get authState => HealthAuthState.granted;
+  HealthAuthState authState = HealthAuthState.granted;
 
   @override
   void reset() {}
 
   @override
-  Future<HealthAuthState> requestAuthorization() async =>
-      HealthAuthState.granted;
+  Future<HealthAuthState> requestAuthorization() async => authState;
 
   @override
   Future<HealthSnapshot?> readSnapshot() async =>
@@ -113,6 +112,55 @@ HomeStore _store(FakeServer server, HealthService health, LocalCache cache) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('connecting after boot fills the weekly window in the same session',
+      () => withClock(Clock.fixed(DateTime(2026, 10, 4, 12)), () async {
+    final health = _StepsHealth()..stepsToday = 4000;
+    health.fullDay['2026-10-03'] = 8000;
+    final store = _store(
+      _server(),
+      health,
+      LocalCache(InMemoryKeyValueStore(), 'user-outbox'),
+    );
+    await bootUntilIdle(store);
+    expect(store.energyCheckStepsReady, isTrue);
+    expect(store.dailyActivity, isEmpty);
+
+    await store.acceptHealthIntro();
+    await settle();
+    expect(store.dailyActivity['2026-10-03']?.steps, 8000);
+    expect(store.energyCheckStepsReady, isTrue);
+  }));
+
+  test('a late HealthKit grant reopens the weekly window and older trend days',
+      () => withClock(Clock.fixed(DateTime(2026, 10, 4, 12)), () async {
+    TestWidgetsFlutterBinding.instance
+        .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final health = _StepsHealth()..authState = HealthAuthState.unverified;
+    final store = _store(
+      _server(),
+      health,
+      LocalCache(InMemoryKeyValueStore(), 'user-outbox'),
+    );
+    await bootUntilIdle(store);
+    await store.acceptHealthIntro();
+    await settle();
+    await store.backfillStepsForTrends(30);
+    expect(store.healthAuthState, HealthAuthState.unverified);
+    expect(store.energyCheckStepsReady, isTrue);
+    expect(store.dailyActivity, isEmpty);
+
+    health.authState = HealthAuthState.granted;
+    health.stepsToday = 4000;
+    health.fullDay['2026-10-03'] = 8000;
+    health.fullDay['2026-09-10'] = 9500;
+    await store.refreshHealthSteps();
+    await settle();
+    expect(store.dailyActivity['2026-10-03']?.steps, 8000);
+    expect(store.energyCheckStepsReady, isTrue);
+    await store.backfillStepsForTrends(30);
+    expect(store.dailyActivity['2026-09-10']?.steps, 9500);
+  }));
 
   test('a new day re-reads the day that ended before the check proposes',
       () async {

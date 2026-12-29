@@ -600,8 +600,7 @@ class PlanStatus {
   final LegacyPlan? legacy;
   final PlanUsage usage;
 
-  /// The server's next reset (00:00 UTC) when the snapshot was taken; see
-  /// [nextReset] for a cached snapshot.
+  /// The server's next reset (00:00 UTC) when the snapshot was taken.
   final DateTime resetAt;
 
   /// True for [PlanStatus.assumed]: nothing known from the server yet.
@@ -638,13 +637,6 @@ class PlanStatus {
     if (isPremium) return null;
     final more = premium.limitFor(feature);
     return more > limitFor(feature) ? more : null;
-  }
-
-  /// The next reset as seen at [now]: [resetAt] while it is ahead, otherwise
-  /// the next 00:00 UTC (a cached snapshot of an earlier day).
-  DateTime nextReset([DateTime? now]) {
-    final at = now ?? clock.now();
-    return resetAt.isAfter(at) ? resetAt : nextUtcMidnight(at);
   }
 
   PlanStatus withUsage(PlanUsage next) => PlanStatus(

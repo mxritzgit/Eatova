@@ -83,7 +83,7 @@ class _MealCopySheetState extends State<MealCopySheet> {
     );
     if (!mounted) return;
     setState(() => _saving = false);
-    if (copied) Navigator.of(context).pop(true);
+    if (copied) finishOwnRoute(context, true);
   }
 
   @override
@@ -96,7 +96,11 @@ class _MealCopySheetState extends State<MealCopySheet> {
     // No-break spaces keep each number with its unit.
     final kcal =
         '${formatThousands(result.caloriesKcal, l10n.localeName)}\u00a0kcal';
-    final summary = grams > 0 ? '$kcal · $grams\u00a0g' : kcal;
+    final summary = result.hasNoPortionWeight
+        ? '$kcal · ${result.servingsLabel(l10n)}'
+        : grams > 0
+        ? '$kcal · ${formatThousands(grams, l10n.localeName)}\u00a0g'
+        : kcal;
     return CommitDismissGuard(
       pending: _saving,
       child: Column(

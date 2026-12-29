@@ -4,8 +4,10 @@
 // failed server window, and Today's trends card.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eatova/src/l10n/l10n.dart' show deL10n;
 import 'package:eatova/src/models/weight_log.dart';
 import 'package:eatova/src/screens/today/today_trends.dart';
 import 'package:eatova/src/screens/trends_screen.dart';
@@ -191,6 +193,53 @@ void main() {
         await tester.pumpAndSettle();
         expect(asked, 1, reason: name);
       }
+    }),
+  );
+
+  testWidgets(
+    'heutige Schritte allein erscheinen im Tagesdiagramm, noch ohne Schnitt',
+    (tester) => withClockAt(_now, () async {
+      final changes = ValueNotifier<int>(0);
+      await _pump(
+        tester,
+        changes: changes,
+        loader: () async => const [],
+        read: () => TrendLocalData(
+          stepsToday: 3000,
+          stepsByDay: {if (changes.value == 0) localDayKey(_day(40)): 9000},
+          hasStepSource: true,
+        ),
+      );
+      for (final days in [30, 7, 90]) {
+        if (days != 30) {
+          final range = find.byKey(ValueKey('trends-range-$days'));
+          await tester.ensureVisible(range);
+          await tester.pumpAndSettle();
+          tester.semantics.performAction(
+            find.semantics.byLabel('Zeitraum $days Tage'),
+            SemanticsAction.tap,
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(find.byKey(const ValueKey('trends-empty')), findsNothing);
+        await _scrollTo(tester, 'trends-steps-chart');
+        final chart = find.bySemanticsLabel(RegExp('Schrittverlauf'));
+        if (days == 90) {
+          // Weekly bars and averages still exclude the running day.
+          expect(tester.getSemantics(chart).value, contains('9.000 Schritte'));
+        } else {
+          expect(
+            _textIn('trends-steps'),
+            contains('noch kein abgeschlossener Tag'),
+          );
+          expect(tester.getSemantics(chart).value, 'Heute, 3.000 Schritte');
+        }
+      }
+      // Weekly bars omit today. A live reading still rules out "no steps".
+      changes.value++;
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('trends-steps-chart')), findsNothing);
+      expect(_textIn('trends-steps'), contains(deL10n.trendsNoCompletedDay));
     }),
   );
 

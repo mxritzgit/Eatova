@@ -39,10 +39,6 @@ Future<BarcodeScan?> showBarcodeScannerSheet(
   );
 }
 
-/// EAN-8, UPC-A (12) and EAN-13 with a valid check digit — the formats the
-/// scanner accepts. See [normalizeBarcode].
-bool isValidTypedBarcode(String digits) => normalizeBarcode(digits) != null;
-
 /// A typed code with the right length whose last digit is not its check
 /// digit: almost always a typo, which would otherwise be looked up (or saved
 /// as an own product) under a code no scan ever delivers.
@@ -74,8 +70,9 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
 
   bool _analyzerHaengt = false;
 
-  /// Manual entry layer open (permission denied / camera dead).
+  /// A code may be unreadable even with a working camera.
   bool _manuelleEingabe = false;
+  Future<void>? _manualStop;
 
   /// Set when the user was sent to Settings: the next resume retries the
   /// camera even though the last start ended in `permissionDenied`.
@@ -101,7 +98,7 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (hasReturned) return;
+    if (hasReturned || _manuelleEingabe) return;
     switch (state) {
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
@@ -141,7 +138,7 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
   /// The restart is required because the analyzer cannot recover on its own —
   /// otherwise the preview stays live while the scanner is dead.
   void handleDetectError(Object error, StackTrace stackTrace) {
-    if (hasReturned || !mounted || _analyzerHaengt) return;
+    if (hasReturned || !mounted || _analyzerHaengt || _manuelleEingabe) return;
     setState(() => _analyzerHaengt = true);
     CrashReporter.capture(error, stackTrace, context: 'barcode-detect');
   }
@@ -186,6 +183,7 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
     });
     try {
       await controller.stop();
+      if (!mounted || hasReturned || _manuelleEingabe) return;
       await controller.start();
     } catch (_) {
       // If the restart fails, keep the notice up — a silent failure would be
@@ -200,11 +198,23 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
   }
 
   void _manuellEingeben() {
+    if (hasReturned || _manuelleEingabe) return;
     setState(() => _manuelleEingabe = true);
+    // Keep the scanner widget attached, but release the camera and torch.
+    if (controller.value.isRunning) _manualStop = _analyzerStoppen();
   }
 
-  void _manuelleEingabeSchliessen() {
-    setState(() => _manuelleEingabe = false);
+  Future<void> _manuelleEingabeSchliessen() async {
+    final stop = _manualStop;
+    if (stop != null) await stop;
+    if (!mounted || hasReturned || !_manuelleEingabe) return;
+    setState(() {
+      _manuelleEingabe = false;
+      _manualStop = null;
+      _analyzerHaengt = false;
+    });
+    // Cancelling a fallback after permission denial must not prompt again.
+    if (stop != null) await _nachResumeStarten();
   }
 
   /// Typed code takes the same exit as a scanned one, so the caller's
@@ -216,7 +226,9 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
   }
 
   void handleDetect(BarcodeCapture capture) {
-    if (hasReturned || !mounted) {
+    // The manual form shares this route, so the route guard alone cannot
+    // stop a late detection from replacing the typed barcode.
+    if (hasReturned || !mounted || _manuelleEingabe) {
       return;
     }
     // Second guard against the same double pop: `hasReturned` only covers
@@ -245,15 +257,25 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
   @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
-    // Large type needs space for the meal context and an unobstructed preview.
-    final availableHeight = sheetMaxHeightOf(context);
+    // Size the panel first, then lift only the form above its keyboard.
+    // The preview needs its full height while the keyboard slides away.
+    final availableHeight = sheetMaxHeight(
+      MediaQueryData.fromView(View.of(context)).copyWith(
+        viewInsets: EdgeInsets.zero,
+      ),
+    );
     final expandPanel =
+        _manuelleEingabe ||
         mediaQuery.textScaler.scale(14) > 18 ||
-        mediaQuery.viewInsets.bottom > 0 ||
         mediaQuery.size.height < 600;
     final panelHeight = expandPanel
         ? availableHeight
         : (mediaQuery.size.height * 0.6).clamp(0.0, availableHeight);
+    final picker = MealSlotPicker(
+      selected: _slot,
+      onSelected: _selectSlot,
+      keyPrefix: 'barcode-slot-',
+    );
 
     return PopScope<Object?>(
       // Listener only, no veto: `canPop` stays true. Swipe, barrier tap and
@@ -262,10 +284,12 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _erkennungBeenden();
       },
-      child: Padding(
-        padding: EdgeInsets.only(bottom: mediaQuery.viewInsets.bottom),
-        child: SizedBox(
-          height: panelHeight,
+      child: SizedBox(
+        height: panelHeight,
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: _manuelleEingabe ? mediaQuery.viewInsets.bottom : 0,
+          ),
           child: Container(
             // The page ground plus the 1 px edge of every Eatova sheet.
             decoration: BoxDecoration(
@@ -281,21 +305,20 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
                 const SheetHandle(
                   padding: EdgeInsets.only(top: 10, bottom: 4),
                 ),
-                _HeaderRow(onClose: _schliessen),
-                Padding(
-                  // The sheets' 20 px gutter, like title and close ring.
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: MealSlotPicker(
-                    selected: _slot,
-                    onSelected: _selectSlot,
-                    keyPrefix: 'barcode-slot-',
+                if (!_manuelleEingabe) ...[
+                  _HeaderRow(onClose: _schliessen),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: picker,
                   ),
-                ),
+                ],
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(rCard),
+                      borderRadius: BorderRadius.circular(
+                        _manuelleEingabe ? 0 : rCard,
+                      ),
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
@@ -317,13 +340,18 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
                             fit: BoxFit.cover,
                             placeholderBuilder: (_) =>
                                 const _ScannerLoadingLayer(),
-                            errorBuilder: (_, error) => _ScannerFailedLayer(
-                              permissionDenied:
-                                  error.errorCode ==
-                                  MobileScannerErrorCode.permissionDenied,
-                              onOpenSettings: _einstellungenOeffnen,
-                              onTypeBarcode: _manuellEingeben,
-                            ),
+                            errorBuilder: (_, error) {
+                              if (_manuelleEingabe) {
+                                return const SizedBox.shrink();
+                              }
+                              return _ScannerFailedLayer(
+                                permissionDenied:
+                                    error.errorCode ==
+                                    MobileScannerErrorCode.permissionDenied,
+                                onOpenSettings: _einstellungenOeffnen,
+                                onTypeBarcode: _manuellEingeben,
+                              );
+                            },
                           ),
                           // Overlays only while the camera is not in an error
                           // state, or frame and hint would sit on top of the
@@ -331,7 +359,9 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
                           ValueListenableBuilder<MobileScannerState>(
                             valueListenable: controller,
                             builder: (context, state, child) =>
-                                state.error == null
+                                state.isRunning &&
+                                    !_analyzerHaengt &&
+                                    !_manuelleEingabe
                                 ? child!
                                 : const SizedBox.shrink(),
                             child: Stack(
@@ -390,23 +420,38 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
                                     const SizedBox(height: 72),
                                   ],
                                 ),
-                                // Torch toggle, bottom centre — often decisive
-                                // when scanning in the dark.
                                 Positioned(
                                   bottom: 14,
                                   left: 0,
                                   right: 0,
-                                  child: Center(
-                                    child: _TorchButton(controller: controller),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    spacing: 16,
+                                    children: [
+                                      AppIconButton(
+                                        key: const ValueKey('barcode-type-in'),
+                                        icon: AppIcons.keyboardAlt,
+                                        semanticLabel:
+                                            context.l10n.foodBarcodeTypeInButton,
+                                        target: 48,
+                                        onTap: _manuellEingeben,
+                                      ),
+                                      _TorchButton(controller: controller),
+                                    ],
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          if (_analyzerHaengt)
-                            _AnalyzerStalledLayer(onRetry: _neuStarten),
+                          if (_analyzerHaengt && !_manuelleEingabe)
+                            _AnalyzerStalledLayer(
+                              onRetry: _neuStarten,
+                              onTypeBarcode: _manuellEingeben,
+                            ),
                           if (_manuelleEingabe)
                             _ManualBarcodeLayer(
+                              picker: picker,
+                              onClose: _schliessen,
                               onSubmit: _codeAbgeben,
                               onBack: _manuelleEingabeSchliessen,
                             ),
@@ -415,7 +460,7 @@ class _BarcodeScannerSheetState extends State<BarcodeScannerSheet>
                     ),
                   ),
                 ),
-                SizedBox(height: mediaQuery.viewPadding.bottom + 6),
+                SizedBox(height: mediaQuery.padding.bottom + 6),
               ],
             ),
           ),
@@ -569,11 +614,18 @@ class _ScannerFailedLayer extends StatelessWidget {
   }
 }
 
-/// Typed barcode as a fallback for a dead camera. Borderless soft capsule
-/// (no hairline, no focus ring); the error text under it is the only red.
+/// The title and meal picker scroll with the form. At large type they can
+/// otherwise consume the entire viewport above the keyboard.
 class _ManualBarcodeLayer extends StatefulWidget {
-  const _ManualBarcodeLayer({required this.onSubmit, required this.onBack});
+  const _ManualBarcodeLayer({
+    required this.picker,
+    required this.onClose,
+    required this.onSubmit,
+    required this.onBack,
+  });
 
+  final Widget picker;
+  final VoidCallback onClose;
   final ValueChanged<String> onSubmit;
   final VoidCallback onBack;
 
@@ -617,11 +669,20 @@ class _ManualBarcodeLayerState extends State<_ManualBarcodeLayer> {
       key: const ValueKey('barcode-manual-layer'),
       color: t.bg,
       child: SingleChildScrollView(
-        // The viewfinder already sits on the sheet's 20 px gutter.
-        padding: const EdgeInsets.symmetric(vertical: 16),
+        padding: const EdgeInsets.only(bottom: 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            SheetHeader(
+              title: l10n.foodBarcodeTypeInButton,
+              compact: true,
+              onClose: widget.onClose,
+              closeKey: const ValueKey('barcode-close-button'),
+              closeTooltip: l10n.commonClose,
+              padding: const EdgeInsets.symmetric(vertical: 2),
+            ),
+            widget.picker,
+            const SizedBox(height: 16),
             Text(
               l10n.foodBarcodeManualLabel.toUpperCase(),
               semanticsLabel: l10n.foodBarcodeManualLabel,
@@ -636,8 +697,9 @@ class _ManualBarcodeLayerState extends State<_ManualBarcodeLayer> {
               autofocus: true,
               keyboardType: TextInputType.number,
               inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(13),
+                // Preserve invalid characters and excess digits for validation.
+                // A pasted code can have a valid but unrelated 13-digit prefix.
+                FilteringTextInputFormatter.deny(RegExp(r'\s+')),
               ],
               onChanged: (_) {
                 if (_invalid) setState(() => _invalid = false);
@@ -646,6 +708,7 @@ class _ManualBarcodeLayerState extends State<_ManualBarcodeLayer> {
               style: AppType.ui(15, weight: FontWeight.w600, color: t.ink),
               decoration: InputDecoration(
                 hintText: l10n.foodBarcodeManualHint,
+                errorMaxLines: 5,
                 errorText: !_invalid
                     ? null
                     : _checkDigitWrong
@@ -732,12 +795,15 @@ class _HeaderRow extends StatelessWidget {
 ///
 /// Not `_ScannerFailedLayer`: that describes dead camera access with no way
 /// out. Here the camera is fine, only detection stalled, and a restart helps.
-/// Sits over the live image, so the literal black/white is no token (see
-/// [_EdgeScrim]).
+/// Cover the live image while the user is reading the recovery actions.
 class _AnalyzerStalledLayer extends StatelessWidget {
-  const _AnalyzerStalledLayer({required this.onRetry});
+  const _AnalyzerStalledLayer({
+    required this.onRetry,
+    required this.onTypeBarcode,
+  });
 
   final VoidCallback onRetry;
+  final VoidCallback onTypeBarcode;
 
   @override
   Widget build(BuildContext context) {
@@ -745,38 +811,54 @@ class _AnalyzerStalledLayer extends StatelessWidget {
     final l10n = context.l10n;
     return Container(
       key: const ValueKey('barcode-analyzer-stalled'),
-      color: Colors.black.withValues(alpha: 0.72),
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(AppIcons.refresh, size: AppIconSize.large, color: t.onImage),
-          const SizedBox(height: 10),
-          Text(
-            l10n.foodDetectionStalledTitle,
-            textAlign: TextAlign.center,
-            style: AppType.ui(15, weight: FontWeight.w800, color: t.onImage),
+      color: t.bg,
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(AppIcons.refresh, size: AppIconSize.large, color: t.ink),
+              const SizedBox(height: 10),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  l10n.foodDetectionStalledTitle,
+                  textAlign: TextAlign.center,
+                  style: AppType.ui(
+                    15,
+                    weight: FontWeight.w800,
+                    color: t.ink,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l10n.foodDetectionStalledBody,
+                textAlign: TextAlign.center,
+                style: AppType.ui(
+                  12,
+                  color: t.ink2,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 14),
+              PrimaryActionButton(
+                key: const ValueKey('barcode-analyzer-restart'),
+                onTap: onRetry,
+                label: l10n.foodRestartScannerButton,
+                height: kButtonMinHeight,
+              ),
+              const SizedBox(height: 10),
+              SoftPillButton(
+                key: const ValueKey('barcode-type-in'),
+                label: l10n.foodBarcodeTypeInButton,
+                icon: AppIcons.keyboardAlt,
+                onTap: onTypeBarcode,
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            l10n.foodDetectionStalledBody,
-            textAlign: TextAlign.center,
-            style: AppType.ui(
-              12,
-              color: t.onImage.withValues(alpha: 0.72),
-              height: 1.35,
-            ),
-          ),
-          const SizedBox(height: 14),
-          // The accent pair the themed FilledButton carried, so the contrast
-          // on the dimmed preview is unchanged; the in-card touch floor.
-          PrimaryActionButton(
-            key: const ValueKey('barcode-analyzer-restart'),
-            onTap: onRetry,
-            label: l10n.foodRestartScannerButton,
-            height: kButtonMinHeight,
-          ),
-        ],
+        ),
       ),
     );
   }

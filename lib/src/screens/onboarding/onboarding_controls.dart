@@ -91,7 +91,10 @@ class OnboardingChoiceTiles<T> extends StatelessWidget {
       builder: (context, constraints) {
         final perTile =
             (constraints.maxWidth - _gap * (values.length - 1)) / values.length;
-        final stacked = MediaQuery.textScalerOf(context).scale(84) > perTile;
+        // The centred badge also needs room for the inset radio, even
+        // when the user has chosen a small text size.
+        final stacked = perTile < 104 ||
+            MediaQuery.textScalerOf(context).scale(84) > perTile;
         if (stacked) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -453,12 +456,15 @@ class _StepperButtonState extends State<_StepperButton> {
   static const Duration _repeatEvery = Duration(milliseconds: 90);
 
   Timer? _repeat;
+  bool _pointerDown = false;
 
   // Reads `widget` on every tick: each step rebuilds the picker with the new
   // value, and only the latest callback knows it.
   void _startRepeat() {
     if (!widget.enabled) return;
     widget.onStep();
+    // A semantic long press has no pointer-up event to stop a timer.
+    if (!_pointerDown) return;
     _repeat?.cancel();
     _repeat = Timer.periodic(_repeatEvery, (_) {
       if (mounted && widget.enabled) {
@@ -470,6 +476,7 @@ class _StepperButtonState extends State<_StepperButton> {
   }
 
   void _stopRepeat() {
+    _pointerDown = false;
     _repeat?.cancel();
     _repeat = null;
   }
@@ -490,6 +497,7 @@ class _StepperButtonState extends State<_StepperButton> {
   // takes no part in the gesture arena, so the button keeps its tap.
   @override
   Widget build(BuildContext context) => Listener(
+    onPointerDown: (_) => _pointerDown = true,
     onPointerUp: (_) => _stopRepeat(),
     onPointerCancel: (_) => _stopRepeat(),
     child: AppIconButton(

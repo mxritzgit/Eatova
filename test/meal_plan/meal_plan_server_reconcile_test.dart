@@ -74,6 +74,92 @@ http.Response defaults(http.Request req) => emptyRecipeReadResponse(req) ?? resp
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('a conversion on another device wins over edit and removal', () {
+    return withClock(Clock.fixed(now), () async {
+      final edited = plan(), removed = plan();
+      final store = await fixture((req) async {
+        if (req.url.path.endsWith('/rpc/load_meal_plan')) {
+          return respond(req, {
+            'plans': [edited.toJson(), removed.toJson()],
+            'checks': <dynamic>[],
+          });
+        }
+        if (req.url.path.endsWith('/rpc/apply_sync_operation')) {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final id = body['p_entity_id'];
+          final eaten = (id == edited.id ? edited : removed)
+              .copyWith(eatenAt: now)
+              .toJson();
+          return respond(req, {
+            'operation_id': body['p_operation_id'],
+            'kind': body['p_kind'],
+            'entity_id': id,
+            'result': {'planned_meal': eaten},
+            'current_state': {'entity_deleted': false, 'planned_meal': eaten},
+          });
+        }
+        return defaults(req);
+      });
+      await h.bootUntilIdle(store);
+      await h.pumpUntil(() => store.plannedMeals.length == 2);
+      await expectLater(
+        store.editPlannedMeal(edited.copyWith(servings: 2)),
+        throwsA(isA<MealPlanAlreadyEaten>()),
+      );
+      await expectLater(
+        store.removePlannedMeal(removed),
+        throwsA(isA<MealPlanAlreadyEaten>()),
+      );
+      expect(store.plannedMeals.where((p) => p.isEaten), hasLength(2));
+      expect(store.pendingOutbox, isEmpty);
+    });
+  });
+
+  test('a server removal cannot confirm an edit or count a conversion', () {
+    return withClock(Clock.fixed(now), () async {
+      final edited = plan(), eaten = plan();
+      final store = await fixture((req) async {
+        if (req.url.path.endsWith('/rpc/load_meal_plan')) {
+          return respond(req, {
+            'plans': [edited.toJson(), eaten.toJson()],
+            'checks': <dynamic>[],
+          });
+        }
+        if (req.url.path.endsWith('/rpc/apply_sync_operation')) {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final id = body['p_entity_id'];
+          final removed = (id == edited.id ? edited : eaten)
+              .copyWith(removed: true)
+              .toJson();
+          return respond(req, {
+            'operation_id': body['p_operation_id'],
+            'kind': body['p_kind'],
+            'entity_id': id,
+            'result': {'entity_deleted': true, 'planned_meal': removed},
+            'current_state': {
+              'entity_deleted': true,
+              'planned_meal': removed,
+              if (id == eaten.id) 'meal_deleted': true,
+            },
+          });
+        }
+        return defaults(req);
+      });
+      await h.bootUntilIdle(store);
+      await h.pumpUntil(() => store.plannedMeals.length == 2);
+      await expectLater(
+        store.editPlannedMeal(edited.copyWith(servings: 2)),
+        throwsStateError,
+      );
+      await expectLater(store.eatPlannedMeal(eaten.id), throwsStateError);
+      expect(store.pendingOutbox, isEmpty);
+      expect(store.plannedMeals, isEmpty);
+      expect(store.loggedMeals, isEmpty);
+      expect(store.lifetimeStats.mealsLogged, 0);
+      expect(store.lifetimeStats.currentStreak, 0);
+    });
+  });
+
   test(
     'server-only plans must survive a save during the initial load',
     () async {
@@ -133,7 +219,9 @@ void main() {
                 'logged_at': '2026-09-09T12:00:00',
                 'local_day': '2026-09-09',
                 'forced_slot': 'dinner',
-                'payload': mealResultToJson(p.recipe.toMealResult()),
+                'payload': mealResultToJson(
+                  p.recipe.toMealResultForServings(1),
+                ),
               },
             };
             return respond(req, {

@@ -299,7 +299,7 @@ void main() {
   }
 
   test(
-    'a grant made in the Health Connect settings after a denial survives '
+    'a grant in Health Connect settings before the first step survives '
     'a cold start',
     () async {
       final raw = InMemoryKeyValueStore();
@@ -312,11 +312,15 @@ void main() {
       // "Open Health Connect", allow steps there, return: the resume refresh.
       await store.openHealthSettings();
       adapter.permission = true;
+      adapter.steps = null;
       await withClock(Clock.fixed(now), store.refreshHealthSteps);
-      expect(store.healthAuthState, HealthAuthState.granted);
+      expect(store.healthAuthState, HealthAuthState.noData);
+      expect(store.healthConnectLinked, isTrue);
+      expect(withClock(Clock.fixed(now), () => store.stepsForFoodDate(now)), isNull);
       store.dispose();
 
       // Next process, same account.
+      adapter.steps = 8400;
       service = AndroidHealthService(adapter: adapter);
       store = _store(service, cache: LocalCache(raw, 'health-a'));
       await withClock(Clock.fixed(now), store.restoreHealthConnection);

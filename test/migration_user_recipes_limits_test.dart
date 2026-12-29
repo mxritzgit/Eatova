@@ -189,7 +189,7 @@ void main() {
 
   group('20260819140000_user_recipes_limits — Grenzen sind grosszuegig genug', () {
     test('Zahlen decken die logged_meals-Grenzen ab', () {
-      // A recipe becomes a meal via toMealResult and must pass
+      // Logging a recipe creates a meal that must pass
       // logged_meals_safe_ranges_check, so it must not be tighter.
       final userRecipesRumpf = _userRecipesRumpf();
       final kcal = _bereich(userRecipesRumpf, 'calories_kcal');

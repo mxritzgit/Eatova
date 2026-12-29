@@ -6,6 +6,7 @@ part of 'coach_chat_screen.dart';
 class _SessionsSheet extends StatelessWidget {
   const _SessionsSheet({
     required this.sessions,
+    required this.loading,
     required this.activeSessionId,
     required this.onNew,
     required this.onSelect,
@@ -13,6 +14,7 @@ class _SessionsSheet extends StatelessWidget {
   });
 
   final List<ChatSession> sessions;
+  final bool loading;
   final String? activeSessionId;
   final VoidCallback onNew;
   final ValueChanged<String> onSelect;
@@ -53,7 +55,9 @@ class _SessionsSheet extends StatelessWidget {
               Flexible(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                  child: sessions.isEmpty
+                  child: sessions.isEmpty && loading
+                      ? const Center(child: AppSpinner(strokeWidth: 2))
+                      : sessions.isEmpty
                       ? CalmState(
                           key: const ValueKey('coach-sessions-empty'),
                           icon: AppIcons.chatBubble,

@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:clock/clock.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/ai_consent.dart';
 import '../models/favorite_meal.dart';
 import '../models/fitness_recipe.dart';
 import '../models/lifetime_stats.dart';
@@ -366,15 +367,90 @@ class LocalCache {
 
   // ---- AI consent (2026-10-19) ---------------------------------------------
   // The account's latest AI consent decision, cached so the AI entry points
-  // need no round trip. The server log (`ai_consents`) is the record; this
-  // slot is cleared with the other account slots and refilled from it.
+  // need no round trip. Only an unlogged withdrawal is durable sync state.
   String get _aiConsentKey => 'eatova.v1.ai_consent.$_userId';
+  // This slot only ever holds a withdrawal. Logout can preserve it even
+  // when the keystore is temporarily unable to decrypt the grant slot.
+  String get _withdrawalKey => 'eatova.v1.pending_ai_withdrawal.$_userId';
 
-  Future<void> writeAiConsent(Map<String, dynamic> record) =>
-      _writeJson(_aiConsentKey, record);
+  Future<void> writeAiConsent(Map<String, dynamic> record) {
+    if (_closed) return Future<void>.value();
+    final value = Map<String, dynamic>.of(record);
+    return _trackWrite(_queueSlot(_aiConsentKey, () async {
+      final pending = _pendingWithdrawal(value);
+      final storage = _store;
+      if (storage is AtomicKeyValueStore) {
+        final encoded = jsonEncode(value);
+        await storage.writeBatch({
+          _withdrawalKey: pending ? encoded : null,
+          _aiConsentKey: pending || _closed ? null : encoded,
+        });
+      } else if (pending) {
+        // The withdrawal takes precedence even if removing an old grant fails.
+        if (await _writeDurableNow(_withdrawalKey, 'pending_ai_withdrawal', value)) {
+          await storage.remove(_aiConsentKey);
+        }
+      } else {
+        await _writeJsonNow(_aiConsentKey, value);
+        await storage.remove(_withdrawalKey);
+      }
+    }));
+  }
 
-  /// Missing or corrupt -> null (no consent known).
-  Future<Map<String, dynamic>?> readAiConsent() => _readJson(_aiConsentKey);
+  static bool _pendingWithdrawal(Map<String, dynamic>? value) {
+    final record = AiConsentRecord.fromJson(value);
+    return record != null && record.pendingUpload &&
+        value!.length == record.toJson().length;
+  }
+
+  // An older installation may still have the pending record in ai_consent.
+  Future<({bool keep, Map<String, int> versions})> _consentForLogout() async {
+    try {
+      final storage = _store;
+      final snapshot = storage is AtomicKeyValueStore
+          ? await storage.readSnapshot([_aiConsentKey])
+          : null;
+      final raw = snapshot == null
+          ? await storage.getString(_aiConsentKey)
+          : snapshot.values[_aiConsentKey];
+      return (
+        keep: _pendingWithdrawal(LocalCacheMutations._decode(raw)),
+        versions: snapshot?.versions ?? const <String, int>{},
+      );
+    } on FormatException {
+      // Broken content cannot hold a usable decision.
+      return (keep: false, versions: const <String, int>{});
+    } catch (_) {
+      // Older versions used this same encrypted slot for withdrawals.
+      // Defer its classification when storage is temporarily unavailable.
+      // The session-guarded purge still removes the other account data.
+      return (keep: true, versions: const <String, int>{});
+    }
+  }
+
+  Future<Map<String, dynamic>?> readAiConsent() =>
+      _queueSlot(_aiConsentKey, () async {
+        final storage = _store;
+        final raw = storage is AtomicKeyValueStore
+            ? (await storage.readSnapshot([_withdrawalKey])).values[_withdrawalKey]
+            : await storage.getString(_withdrawalKey);
+        if (raw != null) {
+          final pending = LocalCacheMutations._decode(raw);
+          if (!_pendingWithdrawal(pending)) {
+            throw const FormatException('Invalid pending withdrawal');
+          }
+          return pending;
+        }
+        // Do not turn a temporary read failure into "no local withdrawal".
+        try {
+          final legacy = storage is AtomicKeyValueStore
+              ? (await storage.readSnapshot([_aiConsentKey])).values[_aiConsentKey]
+              : await storage.getString(_aiConsentKey);
+          return LocalCacheMutations._decode(legacy);
+        } on FormatException {
+          return null;
+        }
+      });
 
   // ---- Coach quota (2026-10-22) -------------------------------------------
   // The account's last known Coach quota (server-named daily limit, questions
@@ -681,17 +757,19 @@ class LocalCache {
   // SharedPreferences is global. Keep the whole read/modify/write ordered
   // across cache instances, even after logout's bounded settle expires.
   // Reads and account-deletion purges use the same namespace queue.
-  static final Map<String, Future<void>> _trainingDeletionTails = {};
+  static final Map<String, Future<void>> _slotTails = {};
 
-  Future<T> _queueTrainingDeletion<T>(Future<T> Function() operation) {
-    final key = _trainingHistoryDeletionsKey;
-    final prior = _trainingDeletionTails[key] ?? Future<void>.value();
+  Future<T> _queueTrainingDeletion<T>(Future<T> Function() operation) =>
+      _queueSlot(_trainingHistoryDeletionsKey, operation);
+
+  static Future<T> _queueSlot<T>(String key, Future<T> Function() operation) {
+    final prior = _slotTails[key] ?? Future<void>.value();
     final result = prior.then((_) => operation());
     final tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
-    _trainingDeletionTails[key] = tail;
+    _slotTails[key] = tail;
     unawaited(tail.then((_) {
-      if (identical(_trainingDeletionTails[key], tail)) {
-        _trainingDeletionTails.remove(key);
+      if (identical(_slotTails[key], tail)) {
+        _slotTails.remove(key);
       }
     }));
     return result;
@@ -1065,8 +1143,8 @@ class LocalCache {
 
   /// Clears the user slots.
   ///
-  /// [preserveOutbox] `true` keeps outbox, pending stats and UUID-only training
-  /// deletion receipts. Receipts prevent retained inserts from resurfacing.
+  /// [preserveOutbox] `true` keeps outbox, pending stats, pending AI consent
+  /// withdrawals and UUID-only training deletion receipts.
   /// All other slots are deleted; unsynced meals replay on the same user's
   /// next login. This retained sync state is encrypted and namespaced by user.
   ///
@@ -1083,7 +1161,10 @@ class LocalCache {
       // One commit removes both the entity and its receipts. The receipt queue
       // also orders already-started training writes before this namespace purge.
       final retained = preserveOutbox
-          ? {'outbox', 'pending_stats', 'training_history_deletions'}
+          ? {
+              'outbox', 'pending_stats', 'training_history_deletions',
+              'pending_ai_withdrawal',
+            }
           : const <String>{};
       final changes = <String, String?>{
         for (final slot in durableCacheSlotNames)
@@ -1092,9 +1173,18 @@ class LocalCache {
       };
       try {
         Future<void> purge() async {
-          await storage.writeBatch(changes, expectedVersions: guards);
+          var expected = guards;
+          if (preserveOutbox) {
+            final consent = await _consentForLogout();
+            expected = {...consent.versions, ...guards};
+            if (consent.keep) changes.remove(_aiConsentKey);
+          }
+          await storage.writeBatch(changes, expectedVersions: expected);
         }
-        final pending = preserveOutbox ? purge() : _queueTrainingDeletion(purge);
+        Future<void> orderedPurge() => _queueSlot(_aiConsentKey, purge);
+        final pending = preserveOutbox
+            ? orderedPurge()
+            : _queueTrainingDeletion(orderedPurge);
         // A timeout reports an unresolved purge; it never releases its ordered
         // position or cancels a transaction that may already have committed.
         await _trackWrite(pending).timeout(settleBudget);
@@ -1134,7 +1224,12 @@ class LocalCache {
       await _store.remove(_reminderPromptKey);
       await _store.remove(_weeklyResultSeenKey);
       await _store.remove(_weighInReminderKey);
-      await _store.remove(_aiConsentKey);
+      await _trackWrite(_queueSlot(_aiConsentKey, () async {
+        if (!preserveOutbox) await _store.remove(_withdrawalKey);
+        if (!preserveOutbox || !(await _consentForLogout()).keep) {
+          await _store.remove(_aiConsentKey);
+        }
+      })).timeout(settleBudget);
       await _store.remove(_coachQuotaKey);
       await _store.remove(_planStatusKey);
       await _store.remove(_paywallPromptKey);

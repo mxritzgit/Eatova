@@ -658,31 +658,13 @@ class FitnessRecipe {
   /// upper bound — so `'5000 g'` would be written as 5000 and rejected.
   static String _macroText(int gramm) => '${clampMealMacroG(gramm).round()} g';
 
-  /// [l10n] optional, defaults to [deL10n] so context-free callers (tests) stay
-  /// German. `portionNotes` uses the resolved display values, not the raw
-  /// fields, or a fresh user recipe would log an empty gap.
-  ///
-  /// **This is the enforcement point [UserRecipeLimits] names**: every field
-  /// that ends up in a `logged_meals` COLUMN is clamped here. A recipe may be
-  /// perfectly legal as a `user_recipes` row (title up to 300 code points,
-  /// numbers only `>= 0`) and still break `logged_meals_safe_ranges_check` —
-  /// e.g. 30 ZWJ family emoji are 30 graphemes for the create sheet's
-  /// `maxLength` but 210 code points for `char_length(meal_name) <= 160`. That
-  /// mismatch is silent data loss, not a visible error: the entry appears in
-  /// the diary, the outbox reads the 23514 as an active server rejection,
-  /// retries it eight times, drops it — and the meal is gone after the next
-  /// cold start.
-  ///
-  /// `confidence` and `portionNotes` are NOT clamped: they live in the
-  /// `payload` JSON, which is bounded only as a whole
-  /// ([LoggedMealLimits.payloadMaxBytes]) and is fed from fields the create
-  /// sheet already caps.
-  MealAnalysisResult toMealResult([AppLocalizations? l10n]) =>
-      toMealResultForServings(1, l10n);
-
   /// Creates a diary snapshot. Raw ingredient mass is never a cooked yield.
   /// Missing calories cannot fit the diary schema, so callers must ask users
   /// to fill them in before logging. Unknown macros remain unknown.
+  ///
+  /// A recipe title can fit `user_recipes` but exceed the smaller
+  /// `logged_meals` limit in code points. Clamp the diary fields here,
+  /// including the numeric values extracted from legacy macro labels.
   MealAnalysisResult toMealResultForServings(
     double servings, [
     AppLocalizations? l10n,

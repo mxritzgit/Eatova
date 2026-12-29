@@ -69,8 +69,10 @@ final class DayNutritionSummary {
     emptySlots: emptySlots,
   );
 
+  // Round once, as on the tiles. At 129.5 of 130 g, rounding both the
+  // eaten amount and the difference would show 130 g eaten and 1 g left.
   static int _left(int goalG, double eatenG) =>
-      (goalG - eatenG).round().clamp(0, 99999);
+      (goalG - eatenG.round()).clamp(0, 99999);
 }
 
 /// Inclusive kcal band, both ends multiples of 50.

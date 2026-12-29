@@ -199,6 +199,9 @@ class _MealSuggestionItemState extends State<MealSuggestionItem> {
     // exactly this object. Two getter calls would make "same number" a
     // promise instead of a fact; every portion change runs through setState.
     final angepasst = _adjusted;
+    final overflow = widget.expanded && !_gramsInvalid
+        ? widget.result.portionOverflowAt(_grams)
+        : null;
     final t = context.t;
     final l10n = context.l10n;
     final toggleFavorite = widget.onToggleFavorite == null
@@ -315,6 +318,7 @@ class _MealSuggestionItemState extends State<MealSuggestionItem> {
                       grams: _grams,
                       gramsController: _gramsController,
                       preview: angepasst,
+                      overflow: overflow,
                       gramsInvalid: _gramsInvalid,
                       minGrams: PlausibilityLimits.portionGramsMin,
                       maxGrams: _sliderMaxGrams,
@@ -323,7 +327,7 @@ class _MealSuggestionItemState extends State<MealSuggestionItem> {
                       onBump: _bumpGrams,
                       onTextChanged: _onGramsTextChanged,
                       onSliderChanged: (v) => _setGrams(v.round()),
-                      onAdd: _gramsInvalid
+                      onAdd: _gramsInvalid || overflow != null
                           ? null
                           : () => widget.onAdd(angepasst),
                       actions: panelActions,
@@ -382,6 +386,7 @@ class _PortionPanel extends StatelessWidget {
     required this.grams,
     required this.gramsController,
     required this.preview,
+    required this.overflow,
     required this.gramsInvalid,
     required this.minGrams,
     required this.maxGrams,
@@ -403,6 +408,7 @@ class _PortionPanel extends StatelessWidget {
   final MealAnalysisResult preview;
 
   final bool gramsInvalid;
+  final MealTotalOverflow? overflow;
   final int minGrams;
   final int maxGrams;
   final int step;
@@ -434,7 +440,7 @@ class _PortionPanel extends StatelessWidget {
           else ...[
             _PortionStepper(
               controller: gramsController,
-              invalid: gramsInvalid,
+              invalid: gramsInvalid || overflow != null,
               onChanged: onTextChanged,
               onBump: onBump,
               step: step,
@@ -490,14 +496,19 @@ class _PortionPanel extends StatelessWidget {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(left: 6),
-                  child: _LivePreview(
-                    result: preview,
-                    kcalKey: ValueKey(
-                      productPresentation
-                          ? 'product-portion-calories'
-                          : 'live-preview-kcal',
-                    ),
-                  ),
+                  child: overflow != null
+                      ? Text(
+                          overflow!.hint(l10n),
+                          style: AppType.ui(13, color: t.warning),
+                        )
+                      : _LivePreview(
+                          result: preview,
+                          kcalKey: ValueKey(
+                            productPresentation
+                                ? 'product-portion-calories'
+                                : 'live-preview-kcal',
+                          ),
+                        ),
                 ),
               ),
               const SizedBox(width: 12),

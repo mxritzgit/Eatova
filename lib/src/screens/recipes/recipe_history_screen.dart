@@ -61,6 +61,10 @@ class _RecipeHistoryScreenState extends State<RecipeHistoryScreen> {
 
   bool get _current => mounted && widget.isSessionCurrent();
 
+  // The closing transition keeps the history mounted after a back tap.
+  bool get _onHistory =>
+      _current && ModalRoute.of(context)?.isCurrent == true;
+
   Future<void> _load() async {
     if (!_current || _loading || (_answered && _next == null)) return;
     setState(() {
@@ -95,7 +99,7 @@ class _RecipeHistoryScreenState extends State<RecipeHistoryScreen> {
       // A timeline cursor is historical. Confirmation binds to a fresh head;
       // a later concurrent edit is handled by the store's CAS conflict policy.
       final head = await widget.loadHistory(slug: version.recipe.slug);
-      if (!mounted || !widget.isSessionCurrent()) return;
+      if (!mounted || !_onHistory) return;
       final expected = head.currentRevision;
       if (expected == null) throw StateError('Recipe head is unavailable');
       setState(() => _checkingHead = false);
@@ -115,16 +119,16 @@ class _RecipeHistoryScreenState extends State<RecipeHistoryScreen> {
           onCancel: () => Navigator.pop(context, false),
         ),
       );
-      if (confirm != true || !mounted || !widget.isSessionCurrent()) return;
+      if (confirm != true || !_onHistory) return;
       setState(() => _restoreConfirmed = true);
       final delivery = await widget.restoreVersion(
         version.recipe,
         expectedRevision: expected,
       );
       if (!mounted || !widget.isSessionCurrent()) return;
-      Navigator.pop(context, delivery);
+      finishOwnRoute(context, delivery);
     } catch (error) {
-      if (mounted && widget.isSessionCurrent()) {
+      if (mounted && _onHistory) {
         showAppSnack(
           context,
           directSyncErrorMessage(error, context.l10n),
@@ -143,7 +147,10 @@ class _RecipeHistoryScreenState extends State<RecipeHistoryScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      PopScope<Object?>(canPop: !_restoreConfirmed, child: _history(context));
+
+  Widget _history(BuildContext context) {
     final l10n = context.l10n;
     final t = context.t;
     return Scaffold(
@@ -156,7 +163,7 @@ class _RecipeHistoryScreenState extends State<RecipeHistoryScreen> {
             children: [
               PageHeader(
                 title: l10n.recipeHistoryTitle,
-                onBack: () => Navigator.pop(context),
+                backEnabled: !_restoreConfirmed,
               ),
               const SizedBox(height: 16),
               Text(
@@ -294,7 +301,9 @@ class _VersionCardState extends State<_VersionCard> {
       l10n.recipeHistoryVersion(version.revision).replaceAll(' ', ' '),
       if (version.deleted) l10n.recipeHistoryDeleted,
     ].join(' · ');
-    final ingredients = recipe.displayIngredients(l10n).trim();
+    final ingredients = recipe.hasStructuredIngredients
+        ? weighedIngredientLines(recipe, l10n)
+        : recipe.displayIngredients(l10n).trim();
     final preparation = recipe.displayPreparation(l10n).trim();
     // From 1.5x text the title gets the tile's width.
     final large = MediaQuery.textScalerOf(context).scale(16) > 24;
@@ -362,7 +371,9 @@ class _VersionCardState extends State<_VersionCard> {
               _VersionSection(l10n.recipesSectionIngredients),
               RecipeIngredientLines(
                 text: ingredients,
-                hint: recipe.hasImportedIngredientContext
+                hint: recipe.hasStructuredIngredients
+                    ? l10n.recipeIngredientsOriginalBatch(recipe.batchServings)
+                    : recipe.hasImportedIngredientContext
                     ? recipe.ingredientQuantityHint(l10n)
                     : '',
               ),

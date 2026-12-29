@@ -20,6 +20,7 @@ import 'package:eatova/src/screens/onboarding_screen.dart';
 
 import '../support/design_capture.dart';
 import '../support/harness.dart';
+import '../support/text_layout.dart';
 
 /// The 320 px phone: iPhone SE (1st gen), 320 x 568 with a 20 px status bar.
 void _narrowViewport(WidgetTester tester) {
@@ -201,6 +202,7 @@ void main() {
           await _tap(tester, 'onboarding-next');
         }
         expect(_key('onboarding-step-summary'), findsOneWidget);
+        expectAllWholeWords(tester, _key('onboarding-summary-kcal'));
         await captureDesignShot(tester, 'onboarding-plan-maintain-$tag');
         expect(tester.takeException(), isNull);
         expect(overflows, isEmpty, reason: overflows.join('\n'));

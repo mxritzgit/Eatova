@@ -292,7 +292,7 @@ ShoppingReceipt buildShoppingReceipt(
     if (plan == null) continue;
     final lines = item.lines.where((line) => !line.heading).toList();
     if (lines.isEmpty) {
-      if (plan.isEaten) continue;
+      if (plan.isEaten || plan.recipe.hasStructuredIngredients) continue;
       empty.add(
         ShoppingEmptyRecipe(
           title: item.recipeTitle ?? plan.recipe.title,
@@ -506,9 +506,11 @@ class _Scaling {
               batch: recipe.batchServings,
             );
     }
-    // An own or Coach recipe has no confirmed basis: as written for one
-    // serving, unconverted for more.
-    return servings == 1
+    // A weighed batch scales only its weighed ingredients. Its free text
+    // has no confirmed basis even when the plan asks for just one serving.
+    final weighedBatch =
+        recipe.hasStructuredIngredients && recipe.batchServings != 1;
+    return servings == 1 && !weighedBatch
         ? const _Scaling()
         : const _Scaling(fallback: ShoppingScale.unknown);
   }

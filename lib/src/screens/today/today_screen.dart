@@ -479,8 +479,8 @@ class TodayScreen extends StatelessWidget {
   }
 }
 
-/// Date line and title on the left; streak pill and profile avatar on the
-/// right, both 44 px high.
+/// Keep the date and title intact. The actions move together to the next
+/// line if a larger font or a long streak leaves too little room.
 class _TodayHeader extends StatelessWidget {
   const _TodayHeader({
     super.key,
@@ -499,44 +499,50 @@ class _TodayHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.t;
-    return Row(
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 12,
       children: <Widget>[
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Semantics(
-                container: true,
-                label: dateSemantics,
-                child: Text(
-                  dateLine,
-                  key: const ValueKey('today-date-selected-label'),
-                  style: AppType.ui(
-                    14,
-                    weight: FontWeight.w600,
-                    color: t.ink2,
-                    height: todayLineHeight,
-                  ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Semantics(
+              container: true,
+              label: dateSemantics,
+              child: Text(
+                dateLine,
+                key: const ValueKey('today-date-selected-label'),
+                style: AppType.ui(
+                  14,
+                  weight: FontWeight.w600,
+                  color: t.ink2,
+                  height: todayLineHeight,
                 ),
               ),
-              const SizedBox(height: 2),
-              HeadingSemantics(
-                level: 1,
-                child: Text(
-                  title,
-                  style: AppType.pageTitle(t.ink),
-                  textScaler: AppType.pageTitleScaler(context),
-                ),
+            ),
+            const SizedBox(height: 2),
+            HeadingSemantics(
+              level: 1,
+              child: Text(
+                title,
+                style: AppType.pageTitle(t.ink),
+                textScaler: AppType.pageTitleScaler(context),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-        const SizedBox(width: 12),
-        if (streak > 0) ...<Widget>[
-          _StreakPill(streak: streak, onTap: onOpenProfile),
-          const SizedBox(width: 8),
-        ],
-        _ProfileAvatar(initial: initial, onTap: onOpenProfile),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (streak > 0) ...<Widget>[
+              _StreakPill(streak: streak, onTap: onOpenProfile),
+              const SizedBox(width: 8),
+            ],
+            _ProfileAvatar(initial: initial, onTap: onOpenProfile),
+          ],
+        ),
       ],
     );
   }

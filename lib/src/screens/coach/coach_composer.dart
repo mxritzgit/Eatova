@@ -118,7 +118,16 @@ class _ComposerState extends State<_Composer> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    // Flush with the floating tab bar, a small gap above the keyboard.
+    minimum: EdgeInsets.only(
+      bottom: MediaQuery.paddingOf(context).bottom > 0 ? 0 : 8,
+    ),
+    child: LayoutBuilder(builder: _buildComposer),
+  );
+
+  Widget _buildComposer(BuildContext context, BoxConstraints size) {
     final t = context.t;
     final l10n = context.l10n;
     final hasText = widget.draft.trim().isNotEmpty;
@@ -144,51 +153,53 @@ class _ComposerState extends State<_Composer> {
     // (dictation writes the controller directly); typing stops at the cap.
     final overLimit = !_coachInputLimit.fits(widget.draft);
     final showLengthHint = widget.draft.length >= _lengthHintFrom || overLimit;
-    // With the floating tab bar below, the capsule sits right on the bar's
-    // band (the design's dock line); on the keyboard it keeps a small gap.
-    final onBand = MediaQuery.paddingOf(context).bottom > 0;
-    // No viewInsets padding: the home scaffold uses
-    // `resizeToAvoidBottomInset: true`, so the keyboard is already accounted
-    // for.
-    return SafeArea(
-      top: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (upgrade != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                _kShellInset,
-                0,
-                _kShellInset,
-                8,
-              ),
-              child: Center(
-                child: SoftPillButton(
-                  key: const ValueKey('coach-composer-upgrade'),
-                  icon: AppIcons.workspacePremium,
-                  label: l10n.coachComposerUpgrade,
-                  onTap: upgrade,
-                ),
-              ),
-            )
-          else if (counter != null)
-            Padding(
+    // Keep room for the controls or one scaled line, plus both paddings.
+    final line = MediaQuery.textScalerOf(context).scale(16) * 1.25;
+    final minField = math.max(56.0, line + 24 + 12);
+    final hintHeight = math.max(0.0, size.maxHeight - minField);
+    // At large type the full warning alone can take three lines. Keep the
+    // actual count visible and leave the daily quota in the header's sheet.
+    final compactHint = showLengthHint && hintHeight < 3 * line;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (counter != null || showLengthHint)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: hintHeight),
+            child: SingleChildScrollView(
+              primary: false,
+              // At the cap, keep the reason for the disabled send in view.
+              reverse: true,
               padding: const EdgeInsets.symmetric(horizontal: _kShellInset),
-              child: _QuotaHint(
-                remaining: counter.remaining.clamp(0, counter.dailyLimit),
-                limit: counter.dailyLimit,
-                onTap: widget.onQuotaTap,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (upgrade != null && !compactHint)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: SoftPillButton(
+                        key: const ValueKey('coach-composer-upgrade'),
+                        icon: AppIcons.workspacePremium,
+                        label: l10n.coachComposerUpgrade,
+                        onTap: upgrade,
+                      ),
+                    )
+                  else if (counter != null && !compactHint)
+                    _QuotaHint(
+                      remaining: counter.remaining.clamp(0, counter.dailyLimit),
+                      limit: counter.dailyLimit,
+                      onTap: widget.onQuotaTap,
+                    ),
+                  if (showLengthHint)
+                    _LengthHint(used: widget.draft.length, compact: compactHint),
+                ],
               ),
             ),
-          if (showLengthHint)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: _kShellInset),
-              child: _LengthHint(used: widget.draft.length),
-            ),
+          ),
+        Flexible(
           // A 56 px capsule 14 px from the screen edges, flush with the tab
           // bar (the content above keeps the 20 px inset).
-          Padding(
+          child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppNavBar.sideGap),
             child: FieldCapsule(
               focused: _focused,
@@ -203,7 +214,7 @@ class _ComposerState extends State<_Composer> {
                     key: const ValueKey('coach-attach'),
                     icon: AppIcons.add,
                     tone: IconButtonTone.plain,
-                    onTap: widget.canSend ? widget.onAttach : null,
+                    onTap: widget.canSend && !overLimit ? widget.onAttach : null,
                     semanticLabel: l10n.coachAttachSemanticLabel,
                   ),
                   const SizedBox(width: 2),
@@ -254,6 +265,8 @@ class _ComposerState extends State<_Composer> {
                             ? l10n.coachComposerHintLimitReached
                             : widget.listening
                             ? l10n.coachComposerHintListening
+                            : narrowWithLargeText(context)
+                            ? l10n.coachTitle
                             : l10n.coachComposerHintDefault,
                         // ink2, not the design's ink3: on the field fill ink3
                         // stays under 4.5:1.
@@ -295,9 +308,8 @@ class _ComposerState extends State<_Composer> {
               ),
             ),
           ),
-          SizedBox(height: onBand ? 0 : 8),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -378,16 +390,18 @@ class _QuotaHint extends StatelessWidget {
 /// looks like a broken field. The state is in the WORDING, not only in the
 /// colour, so it survives colour blindness and a screen reader.
 class _LengthHint extends StatelessWidget {
-  const _LengthHint({required this.used});
+  const _LengthHint({required this.used, required this.compact});
 
   /// Draft length in UTF-16 code units — the unit the server counts in.
   final int used;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final t = context.t;
     final l10n = context.l10n;
     final reached = used >= kCoachMaxInputChars;
+    final warning = l10n.coachComposerLengthReached(kCoachMaxInputChars);
     return Padding(
       padding: const EdgeInsets.only(right: 6, bottom: 6),
       child: Align(
@@ -397,9 +411,10 @@ class _LengthHint extends StatelessWidget {
           // a live region a screen reader never learns the field is full.
           liveRegion: true,
           child: Text(
-            reached
-                ? l10n.coachComposerLengthReached(kCoachMaxInputChars)
+            reached && !compact
+                ? warning
                 : l10n.coachComposerLengthHint(used, kCoachMaxInputChars),
+            semanticsLabel: reached ? warning : null,
             key: const ValueKey('coach-length-hint'),
             style: AppType.ui(
               12,
@@ -624,14 +639,12 @@ class _SendButton extends StatelessWidget {
 /// names) to a US third party, which was only stated in the privacy policy.
 class _CoachInfoSheet extends StatelessWidget {
   const _CoachInfoSheet({
-    required this.remaining,
-    required this.dailyLimit,
+    required this.quota,
     this.premiumLimit,
     this.onUpgrade,
   });
 
-  final int remaining;
-  final int dailyLimit;
+  final ChatQuotaSnapshot? quota;
 
   /// On Free with a known plan: the Coach limit Premium gives; null hides
   /// the Premium line.
@@ -644,6 +657,10 @@ class _CoachInfoSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.t;
     final l10n = context.l10n;
+    // The quota RPC echoes an assumed limit back to us. Like the composer,
+    // show neither numbers nor a bar until the server named the limit.
+    final snapshot = quota;
+    final reset = coachQuotaResetLabel(l10n.localeName);
     return SafeArea(
       top: false,
       child: ConstrainedBox(
@@ -658,16 +675,27 @@ class _CoachInfoSheet extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               ..._coachInfoDisclosure(context),
-              Text(
-                l10n.coachInfoLimitBody(
-                  remaining,
-                  dailyLimit,
-                  coachQuotaResetLabel(l10n.localeName),
+              if (snapshot == null || snapshot.limitAssumed)
+                Text(
+                  l10n.coachInfoLimitUnknown(reset),
+                  key: const ValueKey('coach-info-limit-unbekannt'),
+                  style: AppType.callout(t.ink2),
+                )
+              else ...<Widget>[
+                Text(
+                  l10n.coachInfoLimitBody(
+                    snapshot.remaining.clamp(0, snapshot.dailyLimit),
+                    snapshot.dailyLimit,
+                    reset,
+                  ),
+                  style: AppType.callout(t.ink2),
                 ),
-                style: AppType.callout(t.ink2),
-              ),
-              const SizedBox(height: 14),
-              _QuotaBar(remaining: remaining, total: dailyLimit),
+                const SizedBox(height: 14),
+                _QuotaBar(
+                  remaining: snapshot.remaining.clamp(0, snapshot.dailyLimit),
+                  total: snapshot.dailyLimit,
+                ),
+              ],
               if (premiumLimit case final limit?)
                 _InfoPremium(limit: limit, onUpgrade: onUpgrade),
             ],
@@ -678,8 +706,7 @@ class _CoachInfoSheet extends StatelessWidget {
   }
 }
 
-/// The info sheets' Premium part on Free: what Premium gives and the way
-/// there. Both twins show it alike, after the disclosure and the quota.
+/// On Free the disclosure and quota are followed by the Premium offer.
 class _InfoPremium extends StatelessWidget {
   const _InfoPremium({required this.limit, this.onUpgrade});
 
@@ -719,7 +746,7 @@ class _InfoPremium extends StatelessWidget {
   }
 }
 
-/// The C8 disclosure both info sheets open with, in this order: title,
+/// The C8 disclosure the info sheet opens with, in this order: title,
 /// intro, what every question sends (a level-2 section with a bullet list),
 /// provider, report hint, then the limit section's heading. The callers add
 /// the limit line itself (with or without numbers).

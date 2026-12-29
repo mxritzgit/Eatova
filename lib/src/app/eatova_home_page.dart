@@ -328,7 +328,10 @@ class _EatovaHomePageState extends State<EatovaHomePage>
     if (widget.sync != null && connectivity != null) {
       _reconnectSync = ReconnectSyncCoordinator(
         connectivity: connectivity,
-        synchronize: _store.syncPendingWrites,
+        synchronize: () {
+          _retryPendingConsent();
+          return _store.syncPendingWrites();
+        },
       )..start();
     }
   }
@@ -507,6 +510,9 @@ class _EatovaHomePageState extends State<EatovaHomePage>
     _store.flushPendingWrites();
     _reconnectSync?.resume();
 
+    // A withdrawal made offline is separate from the store's outbox.
+    _retryPendingConsent();
+
     // A renewal, an expiry or a purchase on another device (throttled).
     if (_subscriptionBinding != null) unawaited(_subscription.refresh());
 
@@ -515,6 +521,14 @@ class _EatovaHomePageState extends State<EatovaHomePage>
 
     // Otherwise steps stay at the cold-start value all day.
     _refreshHealthSteps();
+  }
+
+  void _retryPendingConsent() {
+    if (mounted &&
+        identical(_aiTrustBinding?.controller, _aiTrust) &&
+        _isStoreSessionCurrent(_store)) {
+      unawaited(_aiTrust.retryPendingRevocations());
+    }
   }
 
   /// Turns the store's context-free snack request into [showAppSnack].
@@ -691,18 +705,17 @@ class _EatovaHomePageState extends State<EatovaHomePage>
     )) {
       throw StateError('Account deletion failed');
     }
+    // Deletion closes the cache, so the store can no longer accept writes.
+    // Check the original shell and auth session before signing it out.
+    if (!_ownsStore(ownerStore) || !isCurrentSession()) return;
     // The account is gone: revoke the device's Google grant too. Best
     // effort and never awaited; it is queued before the sign-out below.
     if (widget.authRepository case final ProviderGrantRevocation grants) {
       unawaited(grants.revokeProviderGrants());
     }
-    if (_isStoreSessionCurrent(ownerStore) && isCurrentSession()) {
-      // An INTENTIONAL logout: without the flag [AuthGate] would report an
-      // expired session (Review 2026-08-19). Marked again: the local cleanup
-      // may outlast the intent's window.
-      IntentionalSignOut.mark(reason: SignOutIntent.accountDeleted);
-      await widget.onSignOut?.call();
-    }
+    // Local cleanup may outlast the intent's window.
+    IntentionalSignOut.mark(reason: SignOutIntent.accountDeleted);
+    await widget.onSignOut?.call();
   }
 
   /// Prepare durable logout before clearing local data; cleanup still needs
@@ -1209,25 +1222,33 @@ class _EatovaHomePageState extends State<EatovaHomePage>
     final ownerStore = _store;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => TrendsScreen(
-          initialRangeDays: rangeDays,
-          kcalGoal: ownerStore.profile.dailyKcalGoal,
-          loadTotals: widget.trendTotalsLoader ?? loadSignedInTrendTotals,
-          // "Goal hit" against goal plus step bonus, like Today (F7-05).
-          burnedKcalFor: ownerStore.burnedKcalForFoodDate,
-          local: TrendLocalSource(
-            changes: ownerStore,
-            read: () => _trendLocalData(ownerStore, deviceDays: true),
+        builder: (_) => StoreSelector(
+          // A scale import can move the plan while this route is open.
+          store: ownerStore,
+          selector: () => (
+            ownerStore.profile.dailyKcalGoal,
+            ownerStore.profile.effectiveWeightGoal,
           ),
-          onBackfillSteps: (days) => _isStoreSessionCurrent(ownerStore)
-              ? ownerStore.backfillStepsForTrends(days)
-              : Future<void>.value(),
-          // Holding the weight is that goal's aim, not a stall to ask about.
-          onAskCoachAboutWeight:
-              widget.sync == null ||
-                  ownerStore.profile.effectiveWeightGoal == WeightGoal.maintain
-              ? null
-              : () => _askCoach(context.l10n.coachAskWeightStall),
+          builder: (_) => TrendsScreen(
+            initialRangeDays: rangeDays,
+            kcalGoal: ownerStore.profile.dailyKcalGoal,
+            loadTotals: widget.trendTotalsLoader ?? loadSignedInTrendTotals,
+            // "Goal hit" against goal plus step bonus, like Today (F7-05).
+            burnedKcalFor: ownerStore.burnedKcalForFoodDate,
+            local: TrendLocalSource(
+              changes: ownerStore,
+              read: () => _trendLocalData(ownerStore, deviceDays: true),
+            ),
+            onBackfillSteps: (days) => _isStoreSessionCurrent(ownerStore)
+                ? ownerStore.backfillStepsForTrends(days)
+                : Future<void>.value(),
+            // A stable weight is the intended outcome of maintenance.
+            onAskCoachAboutWeight:
+                widget.sync == null ||
+                    ownerStore.profile.effectiveWeightGoal == WeightGoal.maintain
+                ? null
+                : () => _askCoach(context.l10n.coachAskWeightStall),
+          ),
         ),
       ),
     );
@@ -1261,6 +1282,9 @@ class _EatovaHomePageState extends State<EatovaHomePage>
       },
       stepsToday: store.stepsForFoodDate(today),
       hasStepSource:
+          store.healthConnectLinked ||
+          store.healthAuthState == HealthAuthState.granted ||
+          store.healthAuthState == HealthAuthState.noData ||
           store.stepsForFoodDate(today) != null ||
           store.dailyActivity.isNotEmpty,
       weighIns: store.weightLog.entries,
@@ -1272,8 +1296,8 @@ class _EatovaHomePageState extends State<EatovaHomePage>
     );
   }
 
-  /// Today's trends card: the last seven completed days from the store
-  /// alone, no server read.
+  /// Today uses the same seven-day window as Trends. The averages
+  /// exclude the current day. No extra server read is needed.
   TodayTrendsPreview _todayTrendsPreview() {
     final data = _trendLocalData(
       _store,
@@ -1689,14 +1713,15 @@ class _EatovaHomePageState extends State<EatovaHomePage>
     }
   }
 
-  bool _isStoreSessionCurrent(HomeStore ownerStore) {
+  bool _isStoreSessionCurrent(HomeStore ownerStore) =>
+      _ownsStore(ownerStore) && ownerStore.sessionActive;
+
+  bool _ownsStore(HomeStore ownerStore) {
     final ownerSync = ownerStore.sync;
-    final currentUser = ownerSync?.client.auth.currentUser;
     return mounted &&
         identical(_store, ownerStore) &&
         widget.sync?.userId == ownerSync?.userId &&
-        identical(widget.sync?.client, ownerSync?.client) &&
-        (currentUser == null || currentUser.id == ownerSync?.userId);
+        identical(widget.sync?.client, ownerSync?.client);
   }
 
   void _discussTrainingPlan(TrainingPlan plan) {
@@ -2400,8 +2425,8 @@ class _BootUnansweredScreen extends StatelessWidget {
       backgroundColor: t.bg,
       body: SafeArea(
         child: Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[

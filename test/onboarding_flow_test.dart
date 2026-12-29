@@ -125,6 +125,22 @@ void main() {
       ]);
     });
 
+    testWidgets('two taps on Next cannot activate an unseen plan', (
+      tester,
+    ) async {
+      final saved = <UserProfile>[];
+      await _pump(tester, onComplete: saved.add);
+      await goToOnboarding(tester, 'diet');
+      await tester.tap(_key('onboarding-next'));
+      await tester.tap(_key('onboarding-next'));
+      await tester.pumpAndSettle();
+      expect(_key('onboarding-step-summary'), findsOneWidget);
+      expect(saved, isEmpty);
+
+      await tapOnboarding(tester, 'onboarding-finish');
+      expect(saved.single.onboardingCompleted, isTrue);
+    });
+
     testWidgets('der Fortschritt zaehlt nur die gestellten Fragen', (
       tester,
     ) async {
@@ -379,6 +395,21 @@ void main() {
   });
 
   group('Zahlenwahl', () {
+    testWidgets('a compact answer keeps its radio clear of the icon', (
+      tester,
+    ) async {
+      await _pump(tester);
+      tester.view.physicalSize =
+          const Size(320, 568) * tester.view.devicePixelRatio;
+      await tester.pumpAndSettle();
+      await _next(tester);
+      final tile = _key('onboarding-sex-neutral');
+      Rect childRect(Type type) => tester.getRect(
+        find.descendant(of: tile, matching: find.byType(type)),
+      );
+      expect(childRect(IconBadge).overlaps(childRect(OptionRadio)), isFalse);
+    });
+
     testWidgets('ein Stepper am Rand ist gesperrt, nicht tot; ein Altprofil '
         'unter 16 wird als 16 gespeichert', (tester) async {
       // GDPR Art. 8: a legacy profile below the minimum age is lifted to 16,
@@ -429,6 +460,35 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(int.parse(_value(tester, 'weight')), held,
           reason: 'releasing stops the repeat');
+
+      final button = tester.getSemantics(inc);
+      tester.semantics.longPress(
+        find.semantics.byPredicate((node) => node.id == button.id),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(int.parse(_value(tester, 'weight')), held + 1,
+          reason: 'a semantic action has no release event');
+    });
+
+    testWidgets('leaving a held stepper freezes the last visible answer', (
+      tester,
+    ) async {
+      await _pump(tester, reducedMotion: false);
+      await goToOnboarding(tester, 'body');
+      final inc = _key('onboarding-weight-inc');
+      await tester.ensureVisible(inc);
+      await tester.pumpAndSettle();
+      final hold = await tester.startGesture(tester.getCenter(inc));
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 20));
+      final shown = _value(tester, 'weight');
+      await tester.tap(_key('onboarding-next'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(_key('onboarding-step-activity'), findsOneWidget);
+      await tapOnboarding(tester, 'onboarding-back');
+      expect(_value(tester, 'weight'), shown);
     });
   });
 

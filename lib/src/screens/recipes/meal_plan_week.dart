@@ -173,23 +173,26 @@ class _StripDay extends StatelessWidget {
                 const SizedBox(height: 6),
                 SizedBox(
                   height: 6,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      for (var i = 0; i < meals.length && i < 4; i++) ...[
-                        if (i > 0) const SizedBox(width: 3),
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            color: meals[i].slot
-                                .tileInk(t)
-                                .withValues(alpha: meals[i].isEaten ? 0.4 : 1),
-                            shape: BoxShape.circle,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < meals.length && i < 4; i++) ...[
+                          if (i > 0) const SizedBox(width: 3),
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: meals[i].slot.tileInk(t).withValues(
+                                alpha: meals[i].isEaten ? 0.4 : 1,
+                              ),
+                              shape: BoxShape.circle,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ],

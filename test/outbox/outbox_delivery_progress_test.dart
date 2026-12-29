@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:clock/clock.dart';
 import 'package:eatova/src/models/lifetime_stats.dart';
+import 'package:eatova/src/models/user_profile.dart';
 import 'package:eatova/src/models/weight_log.dart';
 import 'package:eatova/src/services/local_cache.dart';
 import 'package:eatova/src/services/sync_outbox.dart';
@@ -16,6 +17,83 @@ final _now = DateTime.utc(2026, 9, 25, 12);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final trigger in ['resume', 'manual retry', 'another local commit']) {
+    test('$trigger adopts a background deletion and keeps archive days', () {
+      return withClock(Clock.fixed(_now.toLocal()), () async {
+        const today = '71000000-0000-4000-8000-000000000001';
+        const archived = '71000000-0000-4000-8000-000000000002';
+        final past = _now.subtract(const Duration(days: 60));
+        final kv = InMemoryKeyValueStore();
+        final s = setup(kv: kv);
+        s.server.mealRows[today] = serverMealRow(today);
+        s.server.mealRows[archived] = serverMealRow(archived)
+          ..['logged_at'] = past.toIso8601String();
+        await bootUntilIdle(s.store);
+        await s.store.retryFoodDayLoad(past.toLocal());
+        expect(s.store.loggedMeals, hasLength(2));
+        s.server.offline = true;
+        await s.store.updateLoggedMealResult(today, mealResult('Edited'));
+        expect(s.store.dailyConsumedKcal, 300);
+        final edit = s.store.pendingOutbox.single;
+
+        // The worker learned that another device already deleted this row.
+        final worker = LocalCache(kv, 'user-outbox');
+        addTearDown(worker.close);
+        await worker.acknowledgeSyncOperation(
+          edit.operationId,
+          const LocalSyncResult(entityDeleted: true),
+        );
+        int? publishedKcal;
+        s.store.addListener(() {
+          if (s.store.pendingOutbox.isEmpty) {
+            publishedKcal = s.store.dailyConsumedKcal;
+          }
+        });
+        s.server.offline = false;
+        if (trigger == 'another local commit') {
+          await s.store.toggleFavorite(mealResult('Other'));
+        } else {
+          await s.store.syncPendingWrites(retryBlocked: trigger == 'manual retry');
+        }
+
+        expect(s.store.pendingOutbox, isEmpty);
+        expect(s.store.loggedMeals.single.id, archived);
+        expect(publishedKcal, 0);
+        expect(s.store.macroProgress.proteinG, 0);
+      });
+    });
+  }
+
+  test('a background weight deletion keeps the weekly check available', () {
+    return withClock(Clock.fixed(_now.toLocal()), () async {
+      const id = '71000000-0000-4000-8000-000000000003';
+      final kv = InMemoryKeyValueStore();
+      final s = setup(kv: kv);
+      s.server.profileRow = serverProfileRow(
+        const UserProfile(onboardingCompleted: true),
+      );
+      s.server.weightRows[id] = {
+        'id': id,
+        'recorded_at': _now.toIso8601String(),
+        'weight_kg': 78,
+      };
+      await bootUntilIdle(s.store);
+      await pumpUntil(() => s.store.energyCheckSourcesReady);
+      s.server.offline = true;
+      await s.store.updateWeighIn(id, kg: 78.1, at: _now);
+      final worker = LocalCache(kv, 'user-outbox');
+      addTearDown(worker.close);
+      final op = s.store.pendingOutbox.singleWhere((op) => op.entityId == id);
+      await worker.acknowledgeSyncOperation(
+        op.operationId,
+        const LocalSyncResult(entityDeleted: true),
+      );
+      await s.store.syncPendingWrites();
+      expect(s.store.weightLog.entries, isEmpty);
+      expect(s.store.energyCheckSourcesReady, isTrue);
+    });
+  });
 
   test('blocked successors cannot starve an unrelated entity', () async {
     await withClock(Clock.fixed(_now), () async {

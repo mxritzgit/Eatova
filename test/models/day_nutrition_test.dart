@@ -65,7 +65,7 @@ void main() {
         consumed: const MacroProgress(
           proteinG: 200.4,
           carbsG: 222,
-          fatG: 56.6,
+          fatG: 56.5,
           kcal: 2300,
         ),
       );
@@ -73,7 +73,7 @@ void main() {
       expect(summary.eatenFraction, 1.0);
       expect(summary.proteinLeftG, 0);
       expect(summary.carbsLeftG, 0);
-      // 0.4 g open rounds to 0, not to a negative number.
+      // 56.5 g displays as 57 g, so the 57 g goal has nothing left.
       expect(summary.fatLeftG, 0);
     });
 

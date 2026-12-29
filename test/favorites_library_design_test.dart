@@ -132,6 +132,9 @@ void main() {
         final search = _key('favorites-sheet-search');
         expect(search.hitTestable(), findsOneWidget);
         final title = find.text('Skyr');
+        final actions = _key('favorites-sheet-fav-0');
+        expect(tester.getRect(title).top, greaterThan(tester.getRect(actions).bottom));
+        expect(tester.getRect(title).left, lessThan(48));
         await tester.ensureVisible(title);
         await tester.pumpAndSettle();
         await tester.tap(title);

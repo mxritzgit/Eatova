@@ -68,11 +68,13 @@ void main() {
       expect(recipe.toMealResultForServings(0.5).protein, '-');
       expect(recipe.toMealResultForServings(0.5).carbs, '0 g');
       expect(
-        () => _recipe([_ingredient(calories: null)]).toMealResult(),
+        () => _recipe([_ingredient(calories: null)]).toMealResultForServings(1),
         throwsFormatException,
       );
       expect(
-        _recipe([_ingredient(calories: 0)]).toMealResult().explicitZeroKcal,
+        _recipe([_ingredient(calories: 0)])
+            .toMealResultForServings(1)
+            .explicitZeroKcal,
         isTrue,
       );
     },
@@ -147,7 +149,7 @@ void main() {
     final legacy = FitnessRecipe.fromRow(row);
     expect(legacy.hasStructuredIngredients, isFalse);
     expect(legacy.batchServings, 1);
-    expect(legacy.toMealResult().caloriesKcal, 999);
+    expect(legacy.toMealResultForServings(1).caloriesKcal, 999);
     expect(legacy.toMealResultForServings(0.5).caloriesKcal, 500);
   });
 
@@ -159,7 +161,7 @@ void main() {
       );
       expect(huge.calculationForServings(1).fitsStorageLimits, isFalse);
       expect(huge.toRow, throwsFormatException);
-      expect(huge.toMealResult, throwsFormatException);
+      expect(() => huge.toMealResultForServings(1), throwsFormatException);
       final copy = _recipe([_ingredient()]).copyWith(title: 'Edited');
       expect(copy.batchServings, 4);
       expect(copy.structuredIngredients.single.grams, 400);

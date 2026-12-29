@@ -373,6 +373,19 @@ void main() {
         reason: 'sonst zeigt der offene Alt-Tag nach jedem Boot-Retry leer');
   }));
 
+  test('Nachladen von heute aktualisiert Kalorien und Makros', () async {
+    await withClock(Clock.fixed(_jetzt), () async {
+      final s = _setup();
+      await _boot(s.store);
+      // Another device logged a meal between the window and the day read.
+      s.server.mealRows['new'] = _serverMealRow('new', _jetzt, kcal: 415);
+      await s.store.retryFoodDayLoad(_jetzt);
+      expect(s.store.consumedKcalForFoodDate(_jetzt), 415);
+      expect(s.store.dailyConsumedKcal, 415);
+      expect(s.store.macroProgress.proteinG, 30);
+    });
+  });
+
   test('archive loads canonical meals after timezone travel', () async {
     await withClock(Clock.fixed(DateTime(2026, 9, 19, 12)), () async {
       final s = _setup();

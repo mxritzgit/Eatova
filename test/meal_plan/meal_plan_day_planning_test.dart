@@ -5,6 +5,7 @@
 
 import 'package:clock/clock.dart';
 import 'package:eatova/src/app/home_store.dart';
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/fitness_recipe.dart';
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
@@ -14,6 +15,7 @@ import 'package:eatova/src/screens/recipes/meal_plan_screen.dart';
 import 'package:eatova/src/screens/recipes/recipes_screen.dart';
 import 'package:eatova/src/services/health_service.dart';
 import 'package:eatova/src/services/notification_service.dart';
+import 'package:eatova/src/widgets/design/design.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -105,6 +107,7 @@ void main() {
         MealSlot.lunch,
       );
       await _plan(store, _pending, 9, MealSlot.dinner);
+      await _plan(store, _pending, 10, MealSlot.snack);
       await pumpLocalized(
         tester,
         MealPlanScreen(store: store),
@@ -128,6 +131,29 @@ void main() {
       await store.eatPlannedMeal(pancakes.id);
       await tester.pumpAndSettle();
       expect(_text(tester, _kcal('2026-09-08')), '1,780 of 2,100 kcal planned');
+
+      // Thursday's three suggested meals fit the goal on their own, but
+      // the snack has no calories yet. The preview has only a subtotal.
+      final suggest = find.byKey(const ValueKey('meal-plan-suggest'));
+      await tester.scrollUntilVisible(
+        suggest,
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(suggest);
+      await tester.pumpAndSettle();
+      final line = find.byKey(
+        const ValueKey('meal-plan-suggest-day-kcal-2026-09-10'),
+      );
+      await tester.ensureVisible(line);
+      expect(
+        tester.widget<Text>(line).textSpan!.toPlainText(),
+        contains(enL10n.mealPlanDayKcalUnknown(1)),
+      );
+      expect(
+        find.descendant(of: line, matching: find.byType(StateIcon)),
+        findsNothing,
+      );
       expect(tester.takeException(), isNull);
     });
   });
@@ -211,6 +237,14 @@ void main() {
         await tester.tap(chip);
         await tester.pumpAndSettle();
       }
+
+      // Confirming the same date must keep the cook-ahead selection.
+      final day = find.byKey(const ValueKey('meal-plan-day'));
+      await tester.ensureVisible(day);
+      await tester.tap(day);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('food-date-confirm')));
+      await tester.pumpAndSettle();
 
       await tester.ensureVisible(find.byKey(const ValueKey('meal-plan-save')));
       await tester.tap(find.byKey(const ValueKey('meal-plan-save')));

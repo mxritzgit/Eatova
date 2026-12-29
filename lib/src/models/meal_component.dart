@@ -1,6 +1,31 @@
 import 'model_limits.dart';
 import 'persisted_labels.dart';
 
+/// Numeric scan and product fields can include units ("ca. 150 g").
+/// Keep the sign so the field's own range check can reject negative values.
+double? parseMealNumber(Object? raw) {
+  if (raw is num && raw.isFinite) return raw.toDouble();
+  if (raw is! String) return null;
+  final text = raw.replaceAll(',', '.').replaceAll('\u2212', '-');
+  final match = _mealNumber.firstMatch(text);
+  if (match == null) return null;
+  final value = double.tryParse(match.group(0)!);
+  return value != null && value.isFinite ? value : null;
+}
+
+final RegExp _mealNumber = RegExp(
+  r'-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?',
+);
+
+/// First numeric field among the accepted aliases, in order.
+double? readMealNumber(Map<String, dynamic> json, List<String> keys) {
+  for (final key in keys) {
+    final value = parseMealNumber(json[key]);
+    if (value != null) return value;
+  }
+  return null;
+}
+
 /// Whether a portion of [grams] with [caloriesKcal] rescales by [density]
 /// (kcal/100 g, already checked for plausibility) instead of by its calories.
 ///
@@ -58,15 +83,26 @@ class MealComponent {
   /// `caloriesKcal` is authoritative — the number the user saw and confirmed.
   /// Density is only used where [densityScalesPortion] allows it, which keeps
   /// the invariant that `adjustedToGrams(grams)` does not change the calories.
-  MealComponent adjustedToGrams(int adjustedGrams) {
+  MealComponent adjustedToGrams(int adjustedGrams) =>
+      _rescale(adjustedGrams, preview: false);
+
+  /// For the editor only. Keep oversized numbers visible until the user
+  /// corrects them, before applying the diary row limits.
+  MealComponent previewAtGrams(int adjustedGrams) =>
+      _rescale(adjustedGrams, preview: true);
+
+  MealComponent _rescale(int adjustedGrams, {required bool preview}) {
+    int kcal(double value) =>
+        preview ? value.round() : clampMealCaloriesKcal(value);
+
     final zielGramm = clampPortionGrams(adjustedGrams);
     final dichte = effectiveKcalPer100G;
     final ausDichte = densityScalesPortion(dichte, grams, caloriesKcal);
     final int neueKcal;
     if (ausDichte) {
-      neueKcal = clampMealCaloriesKcal(dichte! * zielGramm / 100);
+      neueKcal = kcal(dichte! * zielGramm / 100);
     } else if (grams > 0 && caloriesKcal > 0) {
-      neueKcal = clampMealCaloriesKcal(caloriesKcal * zielGramm / grams);
+      neueKcal = kcal(caloriesKcal * zielGramm / grams);
     } else {
       neueKcal = 0;
     }
@@ -75,14 +111,17 @@ class MealComponent {
         : (neueKcal > 0 ? neueKcal * 100 / zielGramm : dichte);
     final faktor = grams > 0 ? zielGramm / grams : 1.0;
 
+    double? macro(double? value) =>
+        preview && value != null ? value * faktor : _skaliert(value, faktor);
+
     return MealComponent(
       name: name,
       grams: zielGramm,
       caloriesKcal: neueKcal,
       kcalPer100G: neueDichte == null ? null : clampKcalPer100G(neueDichte),
-      proteinG: _skaliert(proteinG, faktor),
-      carbsG: _skaliert(carbsG, faktor),
-      fatG: _skaliert(fatG, faktor),
+      proteinG: macro(proteinG),
+      carbsG: macro(carbsG),
+      fatG: macro(fatG),
     );
   }
 
@@ -104,91 +143,57 @@ class MealComponent {
         _firstNonEmptyString(json, const ['name', 'item', 'food', 'label']) ??
         PersistedLabels.ingredientNameFallback;
     final grams =
-        _readInt(json, const [
+        readMealNumber(json, const [
           'grams',
           'estimatedGrams',
           'weightG',
           'quantityG',
           'portionGrams',
-        ]) ??
-        _extractFirstInt(json['grams']?.toString()) ??
+        ])?.round() ??
         0;
     // Density is read clamped: 0 and a kJ figure in the kcal field both mean
     // unknown, not 0 kcal/100 g.
-    final rohDichte = _readDouble(json, const [
+    final rohDichte = readMealNumber(json, const [
       'kcalPer100G',
       'caloriesPer100G',
       'caloriesPer100g',
       'kcalPer100g',
     ]);
     final kcalPer100 =
-        rohDichte == null || !rohDichte.isFinite || rohDichte <= 0 || !isPlausibleKcalPer100G(rohDichte)
+        rohDichte == null || rohDichte <= 0 || !isPlausibleKcalPer100G(rohDichte)
         ? null
         : rohDichte;
     final geklemmteGramm = clampMealEstimatedG(grams);
     final calories =
-        _readInt(json, const ['caloriesKcal', 'kcal', 'calories']) ??
+        readMealNumber(json, const ['caloriesKcal', 'kcal', 'calories'])
+            ?.round() ??
         (kcalPer100 != null && geklemmteGramm > 0
             ? (kcalPer100 * geklemmteGramm / 100).round()
             : 0);
+
+    double? macro(List<String> keys) {
+      final value = readMealNumber(json, keys);
+      if (value == null || value < 0) return null;
+      if (geklemmteGramm > 0 &&
+          value * 100 / geklemmteGramm > PlausibilityLimits.macroPer100GMax) {
+        return null;
+      }
+      return clampMealMacroG(value);
+    }
 
     return MealComponent(
       name: name,
       grams: geklemmteGramm,
       caloriesKcal: clampMealCaloriesKcal(calories),
       kcalPer100G: kcalPer100,
-      proteinG: _readMacroG(json, const ['proteinG', 'protein_g', 'protein']),
-      carbsG: _readMacroG(json, const ['carbsG', 'carbs_g', 'carbs']),
-      fatG: _readMacroG(json, const ['fatG', 'fat_g', 'fat']),
+      proteinG: macro(const ['proteinG', 'protein_g', 'protein']),
+      carbsG: macro(const ['carbsG', 'carbs_g', 'carbs']),
+      fatG: macro(const ['fatG', 'fat_g', 'fat']),
     );
   }
 
   static double? _skaliert(double? wert, double faktor) =>
       wert == null ? null : clampMealMacroG(wert * faktor);
-
-  static double? _readMacroG(Map<String, dynamic> json, List<String> keys) {
-    final wert = _readDouble(json, keys);
-    if (wert == null || !wert.isFinite) {
-      return null;
-    }
-    return clampMealMacroG(wert);
-  }
-
-  static int? _readInt(Map<String, dynamic> json, List<String> keys) {
-    for (final key in keys) {
-      final value = json[key];
-      if (value is int) {
-        return value;
-      }
-      if (value is double) {
-        return value.round();
-      }
-      if (value is String) {
-        final parsed = _extractFirstInt(value);
-        if (parsed != null) {
-          return parsed;
-        }
-      }
-    }
-    return null;
-  }
-
-  static double? _readDouble(Map<String, dynamic> json, List<String> keys) {
-    for (final key in keys) {
-      final value = json[key];
-      if (value is num) {
-        return value.toDouble();
-      }
-      if (value is String) {
-        final normalized = value.replaceAll(',', '.');
-        final match = RegExp(r'\d+(?:\.\d+)?').firstMatch(normalized);
-        if (match != null) {
-          return double.tryParse(match.group(0)!);
-        }
-      }
-    }
-    return null;
-  }
 
   static String? _firstNonEmptyString(
     Map<String, dynamic> json,
@@ -201,13 +206,5 @@ class MealComponent {
       }
     }
     return null;
-  }
-
-  static int? _extractFirstInt(String? value) {
-    if (value == null) {
-      return null;
-    }
-    final match = RegExp(r'\d+').firstMatch(value);
-    return match == null ? null : int.tryParse(match.group(0)!);
   }
 }

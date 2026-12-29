@@ -9,6 +9,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eatova/src/app/home_store.dart';
+import 'package:eatova/src/models/favorite_meal.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
 import 'package:eatova/src/services/meals_sync.dart' show mealResultToJson;
 
@@ -244,26 +245,61 @@ void main() {
       for (final f in store.favorites) f.id: f.result.mealName,
     };
 
-    test('eine Umbenennung zieht den Schluessel des Recents sauber mit, '
-        'Rueckgaengig wieder zurueck', () async {
+    // A pin outside the local snapshot, e.g. beyond the boot limit.
+    Map<String, dynamic> seedHiddenPin(FakeServer server) {
+      final hidden = <String, dynamic>{
+        'favorite_key': 'name:lachs-bowl',
+        'added_at': _now.toUtc().toIso8601String(),
+        'pinned': true,
+        'payload': mealResultToJson(mealResult('Lachs-Bowl', kcal: 90)),
+      };
+      server.favoriteRows['name:lachs-bowl'] = hidden;
+      return hidden;
+    }
+
+    test('Tagebuch: Umbenennen mit neuer Portion und Undo schonen '
+        'einen unsichtbaren Pin', () async {
       await withClock(Clock.fixed(_now), () async {
         final env = setup();
         await bootUntilIdle(env.store);
         final store = env.store;
-        final id = await store.addResultToDailyTotal(mealResult('Bowl'));
+        final original = mealResult('Bowl');
+        final id = await store.addResultToDailyTotal(original);
+        final hidden = seedHiddenPin(env.server);
+        final corrected = original
+            .withMealName('Lachs-Bowl')
+            .adjustedToGrams(700);
 
-        await store.updateLoggedMealDetails(
-          id,
-          result: store.loggedMeals.single.result.withMealName('Lachs-Bowl'),
+        env.server.offline = true;
+        await store.updateLoggedMealDetails(id, result: corrected);
+        final undo = env.snacks.actions.last!;
+        final cached = (await env.cache.readFavorites())!.single;
+        expect(cached.id, 'name:bowl');
+        expect(cached.result.estimatedGrams, 700);
+        env.server.offline = false;
+        await store.syncPendingWrites();
+        expect(store.pendingOutbox, isEmpty);
+        expect(
+          FavoriteMeal.findFor(store.favorites, corrected)?.id,
+          'name:bowl',
         );
-        await settle();
-        expect(namesByKey(store), {'name:lachs-bowl': 'Lachs-Bowl'});
-        expect(env.server.favoriteRows.keys, ['name:lachs-bowl']);
+        expect(store.loggedMeals.single.result.caloriesKcal, 600);
+        expect(env.server.favoriteRows['name:lachs-bowl'], hidden);
+        expect(
+          env.server.favoriteRows['name:bowl']?['meal_name'],
+          'Lachs-Bowl',
+        );
+        expect(env.server.favoriteRows['name:bowl']?['estimated_g'], 700);
 
-        env.snacks.actions.last!.onPressed();
+        undo.onPressed();
         await settle();
         expect(namesByKey(store), {'name:bowl': 'Bowl'});
-        expect(env.server.favoriteRows.keys, ['name:bowl']);
+        expect(store.loggedMeals.single.result.estimatedGrams, 350);
+        expect(store.loggedMeals.single.result.caloriesKcal, 300);
+        expect(env.server.favoriteRows['name:bowl']?['meal_name'], 'Bowl');
+        expect(env.server.favoriteRows['name:bowl']?['estimated_g'], 350);
+        expect(env.server.favoriteRows['name:lachs-bowl'], hidden);
+        expect(env.server.operations('favoriteDelete'), isEmpty);
       });
     });
 
@@ -297,23 +333,157 @@ void main() {
       });
     });
 
-    test('Bearbeiten speichert einen Favoriten, ohne einzutragen', () async {
-      await withClock(Clock.fixed(_now), () async {
+    test('Bearbeiten schützt andere Favoriten und Zuletzt-Einträge', () {
+      return withClock(Clock.fixed(_now), () async {
+        final env = setup();
+        final store = env.store;
+        await bootUntilIdle(store);
+        final bowl = mealResult('Bowl');
+        final soup = mealResult('Suppe');
+        await store.toggleFavorite(bowl);
+        await store.toggleFavorite(soup);
+        final recent = mealResult('Toast', kcal: 100);
+        await store.addResultToDailyTotal(recent);
+
+        for (final change in [soup, recent]) {
+          await expectLater(
+            store.updateFavorite('name:bowl', change),
+            throwsA(isA<FavoriteMealConflict>()),
+          );
+        }
+        expect(env.server.operations('favoriteDelete'), isEmpty);
+        expect(env.server.operations('favoriteUpsert'), hasLength(3));
+        expect(store.pendingOutbox, isEmpty);
+
+        // A different food can still take that name and undo the edit.
+        final otherSoup = mealResult('Suppe', kcal: 500);
+        final id = await store.updateFavorite('name:bowl', otherSoup);
+        expect(FavoriteMeal.findFor(store.favorites, otherSoup)?.id, id);
+        expect(FavoriteMeal.findFor(store.favorites, soup)?.id, 'name:suppe');
+        await store.updateFavorite(id, bowl);
+        expect(namesByKey(store), {
+          'name:bowl': 'Bowl',
+          'name:suppe': 'Suppe',
+          'name:toast': 'Toast',
+        });
+        expect(
+          store.favorites.singleWhere((f) => !f.pinned).id,
+          'name:toast',
+        );
+        expect(
+          env.server.favoriteRows.keys.toSet(),
+          namesByKey(store).keys.toSet(),
+        );
+      });
+    });
+
+    test('Tagebuchkorrektur und Undo erhalten andere gespeicherte Speisen', () {
+      return withClock(Clock.fixed(_now), () async {
+        for (final (name, pin, forgetOriginal) in [
+          ('Bowl', true, false),
+          ('Suppe', false, false),
+          ('Toast', false, true),
+        ]) {
+          final env = setup();
+          final store = env.store;
+          await bootUntilIdle(store);
+          final original = mealResult('Bowl', kcal: 100);
+          final other = mealResult(name, kcal: 200);
+          final id = await store.addResultToDailyTotal(original);
+          if (forgetOriginal) {
+            await store.removeFavorite(FavoriteMeal.idFor(original));
+          }
+          if (pin) {
+            await store.toggleFavorite(other);
+          } else {
+            await store.addResultToDailyTotal(other);
+          }
+          final before = namesByKey(store);
+          int kcal() => store.loggedMeals
+              .singleWhere((m) => m.id == id)
+              .result
+              .caloriesKcal;
+          await store.updateLoggedMealDetails(id, result: other);
+          await settle();
+          expect(kcal(), 200, reason: name);
+          expect(store.isFavorite(other), pin, reason: name);
+
+          env.snacks.actions.last!.onPressed();
+          await settle();
+          expect(kcal(), 100, reason: name);
+          expect(namesByKey(store), before, reason: name);
+          expect(env.server.favoriteRows.keys.toSet(), before.keys.toSet());
+        }
+      });
+    });
+
+    test('Ähnliche Werte erlauben Änderung und Undo, gleiche nicht', () {
+      return withClock(Clock.fixed(_now), () async {
+        final env = setup();
+        final store = env.store;
+        await bootUntilIdle(store);
+        MealAnalysisResult bowl(int kcal, {int grams = 100}) =>
+            MealAnalysisResult.manualEntry(
+              name: 'Bowl',
+              kcalPer100G: kcal,
+              grams: grams,
+            );
+        await store.toggleFavorite(bowl(100));
+        await store.addResultToDailyTotal(bowl(130));
+        // Closer to 130, but now also in the pinned food's tolerance.
+        await store.addResultToDailyTotal(bowl(119));
+        final id = await store.updateFavorite(
+          'name:bowl',
+          bowl(100, grams: 200),
+        );
+        final pin = store.favorites.singleWhere((f) => f.pinned);
+        expect(pin.result.estimatedGrams, 200);
+        await store.updateFavorite(id, bowl(60));
+        await store.updateFavorite(id, bowl(100));
+        final renamed = await store.updateFavorite(
+          id,
+          bowl(100).withMealName('Salat'),
+        );
+        await store.updateFavorite(renamed, bowl(100));
+        await store.toggleFavorite(bowl(119));
+        expect(store.favorites.where((f) => f.pinned), hasLength(2));
+        await expectLater(
+          store.updateFavorite(id, bowl(119, grams: 200)),
+          throwsA(isA<FavoriteMealConflict>()),
+        );
+        await store.toggleFavorite(bowl(119));
+        expect(store.favorites.singleWhere((f) => f.pinned).id, id);
+        expect({
+          for (final f in store.favorites) f.id: f.result.caloriesKcal,
+        }, {'name:bowl': 100, 'name:bowl#2': 119});
+        expect(env.server.operations('favoriteDelete'), isEmpty);
+      });
+    });
+
+    test('Offline-Umbenennung und Undo erhalten einen unsichtbaren Pin', () {
+      return withClock(Clock.fixed(_now), () async {
         final env = setup();
         await bootUntilIdle(env.store);
         final store = env.store;
         await store.toggleFavorite(mealResult('Bowl'));
 
-        final movedTo = await store.updateFavorite(
-          'name:bowl',
-          mealResult('Bowl', kcal: 400).withMealName('Lachs-Bowl'),
-        );
-        await settle();
-        expect(movedTo, 'name:lachs-bowl');
+        env.server.offline = true;
+        final hidden = seedHiddenPin(env.server);
+        final renamed = mealResult('Lachs-Bowl', kcal: 400);
+        final movedTo = await store.updateFavorite('name:bowl', renamed);
+        final cached = (await env.cache.readFavorites())!.single;
+        expect(cached.result.mealName, 'Lachs-Bowl');
+        expect(cached.id, movedTo);
+        env.server.offline = false;
+        await store.syncPendingWrites();
+        expect(store.pendingOutbox, isEmpty);
+        expect(store.isFavorite(renamed), isTrue);
+        expect(store.isFavorite(mealResult('Bowl')), isFalse);
         final favorite = store.favorites.single;
         expect(favorite.pinned, isTrue);
         expect(favorite.result.caloriesKcal, 400);
-        expect(env.server.favoriteRows.keys, ['name:lachs-bowl']);
+        expect(env.server.favoriteRows['name:lachs-bowl'], hidden);
+        expect(env.server.favoriteRows[movedTo]?['meal_name'], 'Lachs-Bowl');
         expect(store.loggedMeals, isEmpty);
         expect(env.server.operations('mealInsert'), isEmpty);
 
@@ -321,7 +491,9 @@ void main() {
         final back = await store.updateFavorite(movedTo, mealResult('Bowl'));
         await settle();
         expect(back, 'name:bowl');
-        expect(env.server.favoriteRows.keys, ['name:bowl']);
+        expect(env.server.favoriteRows['name:bowl']?['meal_name'], 'Bowl');
+        expect(env.server.favoriteRows['name:lachs-bowl'], hidden);
+        expect(env.server.operations('favoriteDelete'), isEmpty);
       });
     });
   });

@@ -221,6 +221,7 @@ class _MealDescribeSheetState extends State<MealDescribeSheet>
   final FocusNode _textFocus = FocusNode();
   final ScrollController _scroll = ScrollController();
   late MealSlot _slot = widget.initialSlot;
+  bool _slotChosen = false;
   _Step _step = _Step.input;
   String _lastText = '';
 
@@ -634,7 +635,9 @@ class _MealDescribeSheetState extends State<MealDescribeSheet>
       _slowTimer?.cancel();
       setState(() {
         _draft = draft;
-        _slot = draft.slotHint ?? _slot;
+        // A hint may replace the default, never a choice made in this
+        // sheet, including while the description request was running.
+        if (!_slotChosen) _slot = draft.slotHint ?? _slot;
         _step = _Step.draft;
         _cancellation = null;
       });
@@ -749,7 +752,7 @@ class _MealDescribeSheetState extends State<MealDescribeSheet>
     }
     _added = true;
     HapticFeedback.selectionClick();
-    Navigator.of(context).pop(MealDescribeOutcome.added(result, slot));
+    finishOwnRoute(context, MealDescribeOutcome.added(result, slot));
   }
 
   /// The existing analysis sheet with the draft's result: components,
@@ -760,7 +763,8 @@ class _MealDescribeSheetState extends State<MealDescribeSheet>
   /// waits for it instead of offering its own Add for the logged meal.
   Future<void> _review() async {
     final draft = _draft;
-    if (draft == null || draft.items.isEmpty || _adding || _added) return;
+    if (draft == null || draft.items.isEmpty || draft.overflow != null) return;
+    if (_adding || _added) return;
     Future<String>? reviewAdd;
     MealSlot? reviewSlot;
     await showMealAnalysisSheet(
@@ -792,7 +796,7 @@ class _MealDescribeSheetState extends State<MealDescribeSheet>
     }
     if (!mounted) return;
     _added = true;
-    Navigator.of(context).pop(MealDescribeOutcome.addedInReview(slot));
+    finishOwnRoute(context, MealDescribeOutcome.addedInReview(slot));
   }
 
   // --- Closing -------------------------------------------------------------------
@@ -817,7 +821,7 @@ class _MealDescribeSheetState extends State<MealDescribeSheet>
     );
     _discardDialogOpen = false;
     if (!mounted || !discard) return;
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   // --- Build ---------------------------------------------------------------------
@@ -918,7 +922,10 @@ class _MealDescribeSheetState extends State<MealDescribeSheet>
                 MealSlotPicker(
                   selected: _slot,
                   keyPrefix: 'describe-slot-',
-                  onSelected: (slot) => setState(() => _slot = slot),
+                  onSelected: (slot) => setState(() {
+                    _slot = slot;
+                    _slotChosen = true;
+                  }),
                 ),
                 const SizedBox(height: 16),
                 maybeAnimatedSize(

@@ -15,6 +15,7 @@ class _CoachHero extends StatelessWidget {
     required this.name,
     required this.dayBrief,
     required this.canAsk,
+    required this.canDescribeMeal,
     required this.onAsk,
     required this.onCommand,
     required this.onDisclosureTap,
@@ -26,8 +27,11 @@ class _CoachHero extends StatelessWidget {
   final CoachDayBrief? dayBrief;
 
   /// Whether a prepared question can go out now (session loaded, quota left,
-  /// nothing in flight). Pills and chips are disabled otherwise.
+  /// nothing in flight).
   final bool canAsk;
+
+  /// Meal descriptions use the Food tab's quota, independently of Coach.
+  final bool canDescribeMeal;
 
   /// Sends a prepared question as the user's message.
   final ValueChanged<String> onAsk;
@@ -119,7 +123,11 @@ class _CoachHero extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 14),
-              _TryAsking(enabled: canAsk, onCommand: onCommand),
+              _TryAsking(
+                enabled: canAsk,
+                canDescribeMeal: canDescribeMeal,
+                onCommand: onCommand,
+              ),
               const SizedBox(height: 14),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: _kShellInset),
@@ -166,9 +174,10 @@ class _DayLogCard extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              SizedBox.square(
-                dimension: 15,
-                child: CustomPaint(painter: _SparklePainter(t.accentText)),
+              Icon(
+                AppIcons.eventNote,
+                size: AppIconSize.small,
+                color: t.accentText,
               ),
               const SizedBox(width: 6),
               Flexible(
@@ -324,10 +333,18 @@ TextSpan _emphasized(String text, List<String> strong, TextStyle strongStyle) {
 /// `/recipe` and `/log` prepare the composer, `/plan` opens the training
 /// brief and `/meal` the describe sheet — exactly what the command menu does.
 class _TryAsking extends StatelessWidget {
-  const _TryAsking({required this.enabled, required this.onCommand});
+  const _TryAsking({
+    required this.enabled,
+    required this.canDescribeMeal,
+    required this.onCommand,
+  });
 
   final bool enabled;
+  final bool canDescribeMeal;
   final ValueChanged<String> onCommand;
+
+  bool _enabledFor(_CoachCommand command) =>
+      command == _CoachCommand.meal ? canDescribeMeal : enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -371,7 +388,9 @@ class _TryAsking extends StatelessWidget {
                     key: ValueKey('coach-try-${command.name}'),
                     label: command.tryLabel(l10n),
                     selected: false,
-                    onTap: enabled ? () => onCommand(command.token) : null,
+                    onTap: _enabledFor(command)
+                        ? () => onCommand(command.token)
+                        : null,
                   ),
                 ),
               ],
@@ -435,38 +454,4 @@ class _CoachDisclaimer extends StatelessWidget {
       ),
     );
   }
-}
-
-/// The design's single four-point sparkle (the eyebrow of the day card), on
-/// a 24-unit grid with a 2-unit stroke.
-class _SparklePainter extends CustomPainter {
-  const _SparklePainter(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final unit = size.width / 24;
-    final path = Path()
-      ..moveTo(11 * unit, 4.5 * unit)
-      ..lineTo(12.6 * unit, 8.9 * unit)
-      ..lineTo(17 * unit, 10.5 * unit)
-      ..lineTo(12.6 * unit, 12.1 * unit)
-      ..lineTo(11 * unit, 16.5 * unit)
-      ..lineTo(9.4 * unit, 12.1 * unit)
-      ..lineTo(5 * unit, 10.5 * unit)
-      ..lineTo(9.4 * unit, 8.9 * unit)
-      ..close();
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2 * unit
-        ..strokeJoin = StrokeJoin.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_SparklePainter old) => old.color != color;
 }

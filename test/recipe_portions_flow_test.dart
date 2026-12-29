@@ -62,7 +62,8 @@ void main() {
         RecipeDetailScreen(recipe: recipe, onAddMeal: (_, _) {}),
         locale: const Locale('en'),
       );
-      expect(find.text(enL10n.recipeDetailIngredientsHint), findsOneWidget);
+      expect(find.text(enL10n.recipeIngredientsOriginalBatch(4)), findsOneWidget);
+      expect(find.text(enL10n.recipeIngredientsForServings(1)), findsNothing);
       expect(find.text('800 g mince'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
