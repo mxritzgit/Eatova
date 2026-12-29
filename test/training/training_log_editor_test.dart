@@ -313,6 +313,47 @@ void main() {
       });
     });
 
+    testWidgets('a skipped plank never replaces the last logged duration', (
+      tester,
+    ) async {
+      await withClock(Clock.fixed(_now), () async {
+        final earlier = buildLoggedWorkout(
+          historyId: _otherId,
+          draft: LoggedWorkoutDraft(
+            title: 'Core',
+            performedOn: DateTime(2026, 10, 1),
+            exercises: const [
+              LoggedExercise(
+                name: 'Plank',
+                timed: true,
+                durationSeconds: 30,
+                sets: [LoggedSet()],
+              ),
+            ],
+          ),
+          now: _now,
+          fallbackTitle: 'Workout',
+        );
+        final skipped = buildPlanAttachedLog(
+          historyId: _id2,
+          plan: _plan(),
+          workoutIndex: 0,
+          sets: [
+            List.filled(3, const PlanAttachedSet(done: true, reps: 8)),
+            List.filled(2, const PlanAttachedSet(done: false)),
+          ],
+          performedOn: DateTime(2026, 10, 2),
+          now: _now,
+        );
+        final recorder = await _open(tester, history: [skipped, earlier]);
+        await _type(tester, 'training-log-exercise-0-name', 'pla');
+        await _tap(tester, 'training-log-exercise-0-suggestion-0');
+        await _tap(tester, 'training-log-save');
+        final workout = recorder.saved.single.snapshot.workout;
+        expect(workout.exercises.single.durationSeconds, 30);
+      });
+    });
+
     testWidgets('while Add saves, a name suggestion stays a disabled button', (
       tester,
     ) async {
@@ -756,6 +797,11 @@ void main() {
         // Set 2 changed: it carries into set 3.
         await _type(tester, 'training-log-planned-0-1-weight', '66');
         expect(_text(tester, 'training-log-planned-0-2-weight'), '66');
+        // A skipped set keeps its own input but cannot prefill a later one.
+        await _tap(tester, 'training-log-planned-0-1-done');
+        expect(_text(tester, 'training-log-planned-0-2-weight'), '70');
+        await _tap(tester, 'training-log-planned-0-1-done');
+        expect(_text(tester, 'training-log-planned-0-2-weight'), '66');
         // A change to set 1 stops at set 2, typed by hand, whose weight is
         // the latest earlier one for set 3.
         await _type(tester, 'training-log-planned-0-0-weight', '62');
@@ -768,17 +814,22 @@ void main() {
       tester,
     ) async {
       await withClock(Clock.fixed(_now), () async {
-        await _open(
+        final recorder = await _open(
           tester,
           request: request(),
           history: [
-            _planSession(_otherId, DateTime(2026, 9, 30), [80, 80, 75]),
+            _planSession(_otherId, DateTime(2026, 9, 30), [80.125, 80, 75]),
             _planSession(_id2, DateTime(2026, 10, 2), [null, null, null]),
           ],
         );
-        for (final (set, kg) in const [(0, '80'), (1, '80'), (2, '75')]) {
+        for (final (set, kg) in const [(0, '80.1250'), (1, '80'), (2, '75')]) {
           expect(_text(tester, 'training-log-planned-0-$set-weight'), kg);
         }
+        await _tap(tester, 'training-log-planned-0-1-done');
+        await _tap(tester, 'training-log-save');
+        final bench = recorder.saved.single.snapshot.actualSets
+            .where((set) => set.reference.exerciseIndex == 0);
+        expect(bench.map((set) => set.weightKg), [80.125, 75]);
       });
     });
 
@@ -859,6 +910,25 @@ void main() {
                 locale: Locale(locale),
                 size: const Size(320, 568),
                 scale: 2,
+              );
+              final weight = planned
+                  ? 'training-log-planned-0-0-weight'
+                  : 'training-log-exercise-0-set-0-weight';
+              await _type(
+                tester,
+                weight,
+                locale == 'de' ? '1234,56' : '1234.56',
+              );
+              final fieldScroll = tester.state<ScrollableState>(
+                find.descendant(
+                  of: _key(weight),
+                  matching: find.byType(Scrollable),
+                ),
+              );
+              expect(
+                fieldScroll.position.maxScrollExtent,
+                0,
+                reason: 'all digits of a valid weight fit in the field',
               );
               if (!planned) {
                 await _tap(tester, 'training-log-exercise-0-timed');

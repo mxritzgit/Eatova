@@ -29,6 +29,7 @@ final class TrainingHistoryEntry {
   }) : finishedAt = finishedAt.toUtc(),
        note = TrainingJson.text(note, TrainingLimits.notesMaxLength) {
     if (snapshot.recoveryNote != null ||
+        snapshot.hasLocalTiming ||
         snapshot.pendingCompletionAt != null ||
         snapshot.phaseEndsAt != null ||
         snapshot.draftReps != null ||
@@ -114,6 +115,7 @@ List<TrainingSetActual> lastTrainingPerformance(
   String planId,
   String exerciseId, {
   required bool isTimed,
+  bool requireWeight = false,
 }) {
   TrainingHistoryEntry? newest;
   var newestIndex = -1;
@@ -127,7 +129,9 @@ List<TrainingSetActual> lastTrainingPerformance(
     );
     if (index < 0 ||
         !entry.snapshot.actualSets.any(
-          (a) => a.reference.exerciseIndex == index,
+          (a) =>
+              a.reference.exerciseIndex == index &&
+              (!requireWeight || a.weightKg != null),
         )) {
       continue;
     }
@@ -141,12 +145,14 @@ List<TrainingSetActual> lastTrainingPerformance(
 /// [excludePlanId] that performed an exercise of the same kind whose
 /// [normalizeExerciseName] matches [exerciseName], ordered by set index; empty
 /// when there is none. Within a session the first such exercise with actual
-/// values wins; among equal finish times the one listed first wins.
+/// values wins; among equal finish times the one listed first wins. With
+/// [requireWeight], that exercise itself must have a weighted set.
 List<TrainingSetActual> lastTrainingPerformanceByName(
   List<TrainingHistoryEntry> history, {
   required String excludePlanId,
   required String exerciseName,
   required bool isTimed,
+  bool requireWeight = false,
 }) {
   final name = normalizeExerciseName(exerciseName);
   TrainingHistoryEntry? newest;
@@ -161,7 +167,9 @@ List<TrainingSetActual> lastTrainingPerformanceByName(
       if (exercises[index].isTimed == isTimed &&
           normalizeExerciseName(exercises[index].name) == name &&
           entry.snapshot.actualSets.any(
-            (a) => a.reference.exerciseIndex == index,
+            (a) =>
+                a.reference.exerciseIndex == index &&
+                (!requireWeight || a.weightKg != null),
           )) {
         newest = entry;
         newestIndex = index;

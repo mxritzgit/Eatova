@@ -157,7 +157,7 @@ class _PlannedSet {
   }
 }
 
-/// An exercise name from the history, newest spelling first.
+/// A performed exercise from the history, newest spelling first.
 final class _KnownExercise {
   const _KnownExercise({
     required this.name,
@@ -176,18 +176,29 @@ List<_KnownExercise> _knownExercises(List<TrainingHistoryEntry> history) {
   final newest = [...history]
     ..sort((a, b) => b.finishedAt.compareTo(a.finishedAt));
   final seen = <String>{};
-  return [
-    for (final entry in newest)
-      for (final exercise in entry.snapshot.workout.exercises)
-        if (normalizeExerciseName(exercise.name) case final key
-            when key.isNotEmpty && seen.add(key))
-          _KnownExercise(
-            name: exercise.name.trim(),
-            key: key,
-            timed: exercise.isTimed,
-            durationSeconds: exercise.durationSeconds,
-          ),
-  ];
+  final known = <_KnownExercise>[];
+  for (final entry in newest) {
+    // A skipped prescription must not replace the duration or kind of the
+    // last performed exercise whose sets the editor will copy.
+    final snapshot = entry.snapshot;
+    final performed = {
+      for (final set in snapshot.actualSets) set.reference.exerciseIndex,
+    };
+    for (final (index, exercise) in snapshot.workout.exercises.indexed) {
+      if (!performed.contains(index)) continue;
+      final key = normalizeExerciseName(exercise.name);
+      if (key.isEmpty || !seen.add(key)) continue;
+      known.add(
+        _KnownExercise(
+          name: exercise.name.trim(),
+          key: key,
+          timed: exercise.isTimed,
+          durationSeconds: exercise.durationSeconds,
+        ),
+      );
+    }
+  }
+  return known;
 }
 
 /// A known exercise name to reuse: the app's small suggestion chip, one size

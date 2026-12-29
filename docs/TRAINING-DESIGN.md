@@ -26,6 +26,102 @@ Concept 09, selected on 2026-09-13, is implemented as a native Flutter Training
 page. The dark studio photography, expressive headings, lavender start action
 and open exercise rows give Training its own character within Eatova.
 
+## Puls workout player, 2026-12-29
+
+The owner selected the Puls prototype. Its violet ground, DM Sans type
+and mint controls are scoped to the workout route and its sheets in
+[PulsScope](../lib/src/screens/training/player/puls.dart). It follows the
+same visual direction in either app theme. Real device status and navigation
+bars stay under platform control. The dial tracks a repetition of the
+animation. Set progress and actual time have their own labeled readouts.
+
+The current set has editable steppers, numerical inputs and one large
+confirmation action. A bodyweight move shows rest beside the goal with
+optional load below. A timed goal can change until the first set of this
+exercise is underway. The history schema has one duration per exercise.
+Changing it later would rewrite earlier sets. Timer choices apply to
+that workout only and are reflected in the finished session's frozen
+copy. The source plan remains unchanged.
+
+The [session checkpoint](../lib/src/models/training_session.dart) keeps
+future rest choices, personalized timer goals and explicit pause offsets
+locally. Completed history rejects local control fields. The active clock
+excludes explicit workout holds, while completed set timestamps and actual
+session start and finish are wall-clock times. Adjusting rest to zero also
+replaces the impending timer message and cancels its follow-up alert.
+An invalid weight prevents a timed start, auto-advance and automatic
+logging until corrected. The exercise menu includes a read-only sequence
+with demonstration links so browsing cannot silently skip a set.
+
+The [research and asset comparison](WORKOUT-RESEARCH.md) informed this
+revision. It supersedes the visual arrangement in the October section below.
+The [session controller](../lib/src/services/training_session_controller.dart)
+remains the only authority for timers and completed sets.
+
+The overview introduces the workout with a still. The
+[player](../lib/src/screens/training/training_player_screen.dart) places the
+current exercise first, then the remaining exercises, then previous exercises
+in reverse order. References and stored indices stay in plan order. A known
+exercise plays on entry, including while its first timed set is waiting to
+start. The next exercise takes this position during the preceding rest.
+Undo is available in the active menu across that transition and on the
+last completed row. An unmatched exercise keeps its own name and notes.
+
+The [inline preview](../lib/src/screens/training/player/player_motion.dart)
+and the detail sheet share playback code. Only visible, active previews
+animate. Scrolling offscreen, expanding rest, opening a sheet or leaving
+the app drops the inline atlas. The preview remembers the playback phase
+and manual pause. A failed view can be retried. Reduced motion starts on
+the poster and still allows explicit play.
+
+The [interval clock](../lib/src/screens/training/player/player_interval.dart)
+has a dedicated start action for single timed sets. Short landscape screens
+and compact screens with enlarged text put the countdown directly under
+the movement so a long exercise title cannot separate them. Starting the
+clock brings it back into view. Pausing an animation cannot log a set,
+pause an interval or change the deadline. The [integration test](../test/training/player_motion_integration_test.dart)
+checks this separation with real rendered assets and the app fonts.
+
+## Templates and exercise demonstrations, 2026-12-28
+
+The empty Training tab offers five editable plans and a separate exercise
+library. With an active plan, both remain under Quick start. The
+[templates](../lib/src/training/training_template_catalog.dart) produce
+local drafts for the existing review editor. Only Save writes a plan and
+selects it. A retry in the same editor uses the same manual ID. Starting a
+workout is a separate action. The [exercise sources and progression notes](TRAINING_EXERCISES.md)
+explain the 14 sessions, 20 bodyweight moves and 10 dumbbell moves.
+
+Open the demonstration from the exercise library, curated or Coach plan
+preview, workout overview, player card or expanded rest view. A saved name
+must match a whole English or German catalog name or a specific alias.
+Unmatched exercises keep their own text. The original plan, exercise IDs,
+history, synchronization protocol and Coach payload stay unchanged.
+
+The sheet shows the movement, written steps and one form cue. The user
+can pause, scrub, switch between two camera angles and play at half speed.
+Reduce Motion shows a representative frame until the user presses Play.
+The demonstration has its own playback clock. Covering the player keeps
+existing deadlines intact, while time spent watching a demo cannot start an
+unseen work interval. After dismissal the player reconciles the elapsed time.
+
+### Atlas animation and playback
+
+The [Atlas rendering guide](ATLAS-MOTION.md) supersedes the first clothed
+athlete implementation. All 30 demonstrations and both viewpoints use
+the anatomical model with a white surface, charcoal shorts, and localized
+red and coral accents. The colors illustrate training emphasis. The
+[localized legend](../lib/src/training/exercise_muscles.dart) uses the same
+mapping as the renderer. The [mapping test](../test/training/exercise_muscles_test.dart)
+compares both catalogs.
+
+The [rig](../lib/src/training/exercise_rig.dart) checks dimensions before
+decoding, shares the small poster grid and releases offscreen atlases.
+The [painter](../lib/src/training/exercise_painter.dart) selects a tile
+using the current playback phase. The inline and expanded views pass
+playback choices and one still between them. The animation clock runs
+independently of the workout clock.
+
 ## Design and behavior
 
 - Training uses the existing dark Eatova tokens in either app appearance. The

@@ -5,7 +5,10 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../../models/training_plan.dart';
 import '../../theme/app_tokens.dart';
+import '../../training/exercise_catalog.dart';
 import '../../widgets/design/design.dart';
+import 'exercise_demo.dart';
+import 'training_studio_widgets.dart';
 
 /// Shared readable prescription, used by the library and Coach draft review.
 /// The exercise order is a real sequence: each row leads with the app's one
@@ -82,7 +85,12 @@ class TrainingExerciseList extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (exercises[i].isTimed)
+                if (exerciseForName(exercises[i].name) case final move?)
+                  TrainingDemoButton(
+                    exercise: exercises[i].name,
+                    onTap: () => showExerciseDemo(context, move),
+                  )
+                else if (exercises[i].isTimed)
                   ExcludeSemantics(
                     child: Padding(
                       padding: EdgeInsets.only(

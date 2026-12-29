@@ -1,0 +1,13 @@
+Eatova movement demonstrations — Atlas
+
+The jumping jack animation uses adapted motion measurements from the
+Carnegie Mellon University Graphics Lab Motion Capture Database, subject
+22, trial 16. BVH conversion by Bruce Hahne. Timings and joint paths were
+adapted for the Eatova athlete.
+
+The data used in this project was obtained from mocap.cs.cmu.edu.
+The database was created with funding from NSF EIA-0196217.
+
+The Atlas figure adapts the Microsoft Rocketbox Sports Male 04 model and
+textures with custom sculpting, hair, movement and muscle highlights.
+Copyright (c) 2020 Microsoft. See ROCKETBOX-LICENSE.txt.

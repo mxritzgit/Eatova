@@ -1,15 +1,16 @@
-import 'dart:async';
-
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../theme/app_tokens.dart';
+import '../../../widgets/common/motion.dart';
 import '../../../widgets/design/design.dart';
 import '../training_menu.dart';
 import 'player_format.dart';
+import 'puls.dart';
 
-/// The player's header (spec A3): back, title, sets done/total, elapsed
-/// active time, **Finish** and the menu (Pause/Resume, Discard).
+/// The workout clock and overall progress stay separate from the animated
+/// demonstration, including during a rest or while the summary is visible.
 class PlayerHeader extends StatelessWidget {
   const PlayerHeader({
     super.key,
@@ -22,6 +23,7 @@ class PlayerHeader extends StatelessWidget {
     required this.onBack,
     required this.onFinish,
     required this.onDiscard,
+    this.onPauseWorkout,
     this.onPause,
     this.onResume,
   });
@@ -31,7 +33,7 @@ class PlayerHeader extends StatelessWidget {
   final int total;
 
   /// Time since the first ✓ or ▶; null before it.
-  final Duration? Function() elapsed;
+  final ValueListenable<int?> elapsed;
   final bool enabled;
 
   /// Leaving stays possible while a failed save waits for Retry.
@@ -39,31 +41,42 @@ class PlayerHeader extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback onFinish;
   final VoidCallback onDiscard;
+  final VoidCallback? onPauseWorkout;
   final VoidCallback? onPause;
   final VoidCallback? onResume;
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final t = context.t;
-    // The accent capsule of the app's text action: the set's ✓ is the
-    // view's one lit action. Disabled while the workout saves, it dims in
-    // its own tint. No vertical padding (unlike SoftPillButton), so at large
-    // text the compact header stays as short.
-    final finish = EatovaTextAction(
-      buttonKey: const ValueKey('training-timer-finish'),
-      label: l.trainingTimerFinishShort,
-      capsule: true,
+    final back = AppIconButton(
+      key: const ValueKey('training-timer-back'),
+      semanticLabel: l.trainingTimerBack,
+      icon: AppIcons.expandMore,
+      target: 48,
+      onTap: backEnabled ? onBack : null,
+    );
+    final toggle = AppIconButton(
+      key: const ValueKey('training-timer-workout-toggle'),
+      semanticLabel: onResume == null
+          ? l.trainingTimerPause
+          : l.trainingTimerResume,
+      icon: onResume == null ? AppIcons.pause : AppIcons.playArrow,
+      target: 48,
+      onTap: enabled ? onResume ?? onPauseWorkout ?? onPause : null,
+    );
+    final finish = AppIconButton(
+      key: const ValueKey('training-timer-finish'),
+      semanticLabel: l.trainingTimerFinish,
+      icon: AppIcons.flag,
+      tone: IconButtonTone.plain,
+      size: IconButtonSize.compact,
+      target: 48,
       onTap: enabled ? onFinish : null,
     );
-    // The app's overflow menu: MenuRow entries that open under the trigger,
-    // a disc like the back button opposite. Discard only tints its glyph;
-    // the decision card that follows carries the red action.
     final menu = TrainingMenuButton<String>(
       key: const ValueKey('training-timer-menu'),
       semanticLabel: l.trainingTimerMenu,
       enabled: enabled,
-      tone: IconButtonTone.neutral,
       target: 48,
       onSelected: (value) => switch (value) {
         'pause' => onPause?.call(),
@@ -94,143 +107,183 @@ class PlayerHeader extends StatelessWidget {
         ),
       ],
     );
-    final heading = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        HeadingSemantics(
-          level: 1,
-          child: Text(title, style: AppType.headline(t.ink)),
+    final heading = DefaultTextStyle.merge(
+      textAlign: TextAlign.center,
+      child: HeadingSemantics.wrapping(
+        title.replaceAll(RegExp(r'\s+'), ' ').trim(),
+        level: 1,
+        maxLines: 2,
+        style: Puls.text(
+          15,
+          weight: FontWeight.w700,
+          height: 1.16,
+          spacing: -.35,
         ),
-        const SizedBox(height: 2),
-        Wrap(
-          spacing: 8,
-          children: [
-            Text(
-              l.trainingTimerSetsDone(done, total),
-              key: const ValueKey('training-timer-progress-label'),
-              style: AppType.ui(13, color: t.ink2),
-            ),
-            _Elapsed(elapsed: elapsed),
-          ],
+      ),
+    );
+    final summary = Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: kSpace8,
+      children: [
+        PlayerElapsed(
+          elapsed: elapsed,
+          textKey: const ValueKey('training-timer-elapsed'),
+          compact: true,
+        ),
+        Text(
+          l.trainingTimerSetsDone(done, total),
+          key: const ValueKey('training-timer-progress-label'),
+          semanticsLabel: l.trainingTimerProgress(done, total),
+          style: Puls.text(12, weight: FontWeight.w500, color: Puls.muted),
         ),
       ],
     );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 4, 8, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              // Narrow or large text: Finish moves under the title.
-              final compact =
-                  constraints.maxWidth < 360 ||
-                  MediaQuery.textScalerOf(context).scale(16) > 22;
-              final top = Row(
-                children: [
-                  // The pushed pages' round chevron (44 px disc in a 48 px
-                  // target), not Material's bare arrow; the disc lines up
-                  // with the cards below.
-                  Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 10),
-                    child: SheetCloseButton(
-                      buttonKey: const ValueKey('training-timer-back'),
-                      tooltip: l.trainingTimerBack,
-                      icon: AppIcons.chevronLeft,
-                      onTap: backEnabled ? onBack : null,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(child: heading),
-                  if (!compact) ...[const SizedBox(width: 8), finish],
-                  // Mirrors the back disc: 16 px from the edge.
-                  Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 2, end: 6),
-                    child: menu,
-                  ),
-                ],
-              );
-              if (!compact) return top;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  top,
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 8, 0),
-                    // The capsule's end lines up with the menu disc above.
-                    child: Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: finish,
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: LinearProgressIndicator(
-              value: total == 0 ? 0 : done / total,
-              minHeight: 4,
-              borderRadius: BorderRadius.circular(rPill),
-              color: t.accent,
-              backgroundColor: t.tile,
-              semanticsLabel: l.trainingTimerProgress(done, total),
-            ),
-          ),
-        ],
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Keep the central title readable without shrinking the four
+          // touch targets on small displays or at larger type settings.
+          if (constraints.maxWidth < 308 ||
+              MediaQuery.textScalerOf(context).scale(16) > 21) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    back,
+                    Expanded(child: heading),
+                    toggle,
+                  ],
+                ),
+                Row(
+                  children: [
+                    menu,
+                    Expanded(child: summary),
+                    finish,
+                  ],
+                ),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              back,
+              menu,
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [heading, const SizedBox(height: 2), summary],
+                ),
+              ),
+              finish,
+              toggle,
+            ],
+          );
+        },
       ),
     );
   }
 }
 
-/// Elapsed active time, refreshed once a second on its own (the list does
-/// not rebuild for it).
-class _Elapsed extends StatefulWidget {
-  const _Elapsed({required this.elapsed});
+/// One mark per completed set. On long plans use a continuous track so
+/// the gaps never crowd out the marks. The count carries the spoken value.
+class PlayerSetProgress extends StatelessWidget {
+  const PlayerSetProgress({super.key, required this.done, required this.total});
 
-  final Duration? Function() elapsed;
-
-  @override
-  State<_Elapsed> createState() => _ElapsedState();
-}
-
-class _ElapsedState extends State<_Elapsed> {
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && widget.elapsed() != null) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  final int done;
+  final int total;
 
   @override
   Widget build(BuildContext context) {
-    final elapsed = widget.elapsed();
-    if (elapsed == null) return const SizedBox.shrink();
-    final seconds = elapsed.inSeconds;
-    return Semantics(
-      label: context.l10n.trainingTimerElapsedLabel(seconds ~/ 60),
-      excludeSemantics: true,
-      child: Text(
-        formatClock(seconds),
-        key: const ValueKey('training-timer-elapsed'),
-        style: AppType.ui(
-          13,
-          weight: FontWeight.w600,
-          color: context.t.ink2,
-          tabular: true,
+    final t = context.t;
+    return ExcludeSemantics(
+      child: SizedBox(
+        height: kSpace4,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            if (total < 2 || box.maxWidth < total * 10) {
+              return LinearProgressIndicator(
+                value: total == 0 ? 0 : done / total,
+                borderRadius: BorderRadius.circular(rPill),
+                color: t.progressAccent,
+                backgroundColor: t.arcTrack,
+              );
+            }
+            return Row(
+              spacing: kSpace4,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < total; i++)
+                  Expanded(
+                    child: AnimatedContainer(
+                      duration: motionDuration(context, kMotionPressOut),
+                      curve: kMotionCurve,
+                      decoration: BoxDecoration(
+                        color: i < done ? t.progressAccent : t.arcTrack,
+                        borderRadius: BorderRadius.circular(rPill),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
+}
+
+/// Only these digits refresh each second in the header and finish sheet.
+class PlayerElapsed extends StatelessWidget {
+  const PlayerElapsed({
+    super.key,
+    required this.elapsed,
+    this.textKey,
+    this.compact = false,
+  });
+
+  final ValueListenable<int?> elapsed;
+  final Key? textKey;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<int?>(
+    valueListenable: elapsed,
+    builder: (context, seconds, _) {
+      if (seconds == null && !compact) return const SizedBox.shrink();
+      final clock = formatClock(seconds ?? 0);
+      return Semantics(
+        label: seconds == null
+            ? clock
+            : context.l10n.trainingTimerElapsedLabel(seconds ~/ 60),
+        excludeSemantics: true,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: kSpace4,
+            children: [
+              if (!compact)
+                Icon(
+                  AppIcons.timer,
+                  size: AppIconSize.small,
+                  color: context.t.ink2,
+                ),
+              Text(
+                clock,
+                key: textKey,
+                style: Puls.text(
+                  compact ? 12 : 13,
+                  color: compact ? Puls.muted : context.t.ink2,
+                  spacing: compact ? .35 : 0,
+                ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 }

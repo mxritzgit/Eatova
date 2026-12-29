@@ -154,6 +154,8 @@ abstract final class AppIcons {
 
   // --- Media -----------------------------------------------------------------
   static const IconData playArrow = Icons.play_arrow_rounded;
+  static const IconData exerciseDemo = Icons.smart_display_outlined;
+  static const IconData changeView = Icons.threed_rotation_rounded;
   static const IconData pause = Icons.pause_rounded;
   static const IconData pauseCircle = Icons.pause_circle_outline_rounded;
   static const IconData stop = Icons.stop_rounded;

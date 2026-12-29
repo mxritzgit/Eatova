@@ -15,11 +15,13 @@ import '../../widgets/common/app_snack.dart';
 import '../../widgets/common/lively.dart';
 import '../../widgets/common/motion.dart';
 import '../../widgets/design/design.dart';
+import 'exercise_library.dart';
 import 'training_menu.dart';
 import 'training_overview_widgets.dart';
 import 'training_plan_picker.dart';
 import 'training_studio_widgets.dart';
 import 'training_plan_editor.dart';
+import 'training_templates.dart';
 
 class TrainingScreen extends StatefulWidget {
   const TrainingScreen({
@@ -303,7 +305,8 @@ class _TrainingScreenState extends State<TrainingScreen> {
       context: context,
       builder: (dialogContext) => EatovaConfirmDialog(
         title: l10n.trainingPageDeleteTitle,
-        body: l10n.trainingPageDeleteBody,
+        // The workout card can belong to a saved session of another plan.
+        body: '${plan.title}\n\n${l10n.trainingPageDeleteBody}',
         icon: AppIcons.delete,
         destructive: true,
         cancelLabel: l10n.trainingPageCancel,
@@ -314,6 +317,21 @@ class _TrainingScreenState extends State<TrainingScreen> {
       ),
     );
     if (!mounted || confirmed != true) return;
+    // The store deletes by ID and resolves its current incarnation. A
+    // readoption while the dialog was open needs its own confirmation.
+    if (!widget.plans.any(
+      (current) =>
+          current.id == plan.id && current.incarnation == plan.incarnation,
+    )) {
+      if (context.mounted) {
+        showAppSnack(
+          context,
+          l10n.trainingPageDeleteError,
+          tone: SnackTone.error,
+        );
+      }
+      return;
+    }
     setState(() => _deleting = true);
     try {
       final delivery = await delete(plan.id);
@@ -367,6 +385,14 @@ class _TrainingScreenState extends State<TrainingScreen> {
       setState(() => _chosenWorkout = null);
       if (_scroll.hasClients) _scroll.jumpTo(0);
     }
+  }
+
+  void _browseTemplates() {
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    showEatovaSheet<void>(
+      context,
+      TrainingTemplates(onCreatePlan: widget.onCreatePlan),
+    );
   }
 
   Future<T?> _menu<T>(BuildContext anchor, List<PopupMenuEntry<T>> items) =>
@@ -532,6 +558,11 @@ class _TrainingScreenState extends State<TrainingScreen> {
                   context,
                   l10n.trainingPageInProgress,
                   icon: AppIcons.pauseCircle,
+                  // A durable checkpoint can outlive the local plan list.
+                  // Keep Resume reachable when no card offers it.
+                  action: plan == null || selectedConflict != null
+                      ? _resumeAction(context)
+                      : null,
                 ),
                 gap,
               ],
@@ -586,6 +617,10 @@ class _TrainingScreenState extends State<TrainingScreen> {
               if (plan != null && upNext != null) ...[
                 const SizedBox(height: 20),
                 _quickStart(context, plan, upNext),
+              ] else if (widget.loading || widget.loadFailed) ...[
+                // Bundled plans and demos are available even while offline.
+                if (widget.loading) gap,
+                TrainingQuickGrid(tiles: _browseTiles(context)),
               ],
               if (volume != null &&
                   (hasHistory || volume.weeks.any((w) => w.volumeKg > 0))) ...[
@@ -610,6 +645,12 @@ class _TrainingScreenState extends State<TrainingScreen> {
       ),
     );
   }
+
+  Widget _resumeAction(BuildContext context) => TrainingStartButton(
+    key: const ValueKey('training-resume'),
+    label: context.l10n.trainingPageResume,
+    onPressed: widget.onResumeWorkout,
+  );
 
   Widget _workoutCard(
     BuildContext context,
@@ -642,11 +683,7 @@ class _TrainingScreenState extends State<TrainingScreen> {
                 : () => _reviewAdoption(selectedConflict),
           )
         : widget.hasActiveSession
-        ? TrainingStartButton(
-            key: const ValueKey('training-resume'),
-            label: l10n.trainingPageResume,
-            onPressed: widget.onResumeWorkout,
-          )
+        ? _resumeAction(context)
         : TrainingStartButton(
             key: const ValueKey('training-start'),
             label: l10n.trainingPageStart,
@@ -684,49 +721,23 @@ class _TrainingScreenState extends State<TrainingScreen> {
             ),
             const SizedBox(height: 10),
           ],
-          Row(
-            key: const ValueKey('training-card-eyebrow'),
-            children: [
-              Flexible(
-                child: Text(
-                  eyebrow.toUpperCase(),
-                  semanticsLabel: eyebrow,
-                  style: AppType.ui(
-                    12,
-                    weight: FontWeight.w800,
-                    color: t.accentText,
-                    letterSpacing: 0.96,
-                    height: kTrainingLine,
-                  ),
-                ),
-              ),
-            ],
+          TrainingWorkoutBrief(
+            eyebrow: eyebrow,
+            shown: shown,
+            session: _session,
           ),
-          const SizedBox(height: 6),
-          HeadingSemantics(
-            level: 2,
-            child: Text(
-              workout.title,
-              key: const ValueKey('training-card-title'),
-              textScaler: trainingHeadingScaler(context),
-              style: AppType.display(30, color: t.ink, height: 1.05),
+          if (_session case final saved?) ...[
+            const SizedBox(height: kSpace12),
+            ExcludeSemantics(
+              child: LinearProgressIndicator(
+                key: const ValueKey('training-resume-progress'),
+                value: saved.completedSets.length / saved.totalSets,
+                borderRadius: BorderRadius.circular(rPill),
+                color: t.progressAccent,
+                backgroundColor: t.arcTrack,
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 14,
-            runSpacing: 6,
-            children: [
-              TrainingMetaItem(
-                icon: AppIcons.sort,
-                text: l10n.trainingPageExerciseCount(shown.exerciseCount),
-              ),
-              TrainingMetaItem(
-                icon: AppIcons.schedule,
-                text: l10n.trainingMinutesEstimate(shown.estimatedMinutes),
-              ),
-            ],
-          ),
+          ],
           if (workout.description.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(
@@ -734,13 +745,7 @@ class _TrainingScreenState extends State<TrainingScreen> {
               style: AppType.ui(13, color: t.ink2, height: 1.45),
             ),
           ],
-          const SizedBox(height: 14),
-          TrainingExerciseRows(
-            key: ValueKey('training-rows-${plan.id}'),
-            exercises: shown.exercises,
-          ),
-          // The 44 px names line already ends in the design's 14 px gap.
-          SizedBox(height: shown.exercises.length > 3 ? 0 : 14),
+          const SizedBox(height: kSpace16),
           // At large text the round menu button would squeeze the label
           // to "Start workou|t"; it moves under the full-width action.
           Flex(
@@ -774,9 +779,39 @@ class _TrainingScreenState extends State<TrainingScreen> {
               label: l10n.trainingLogAsDone,
             ),
           ],
+          const SizedBox(height: kSpace12),
+          TrainingExerciseRows(
+            key: ValueKey('training-rows-${plan.id}'),
+            exercises: shown.exercises,
+          ),
         ],
       ),
     );
+  }
+
+  List<Widget> _browseTiles(BuildContext context) {
+    final t = context.t;
+    final l10n = context.l10n;
+    return [
+      TrainingQuickTile(
+        key: const ValueKey('training-open-templates'),
+        icon: const Icon(AppIcons.folderCopy),
+        label: l10n.trainingTemplateQuick,
+        semanticLabel: l10n.demoPlansTitle,
+        tint: t.accentTintStrong,
+        ink: t.accentText,
+        onTap: _browseTemplates,
+      ),
+      TrainingQuickTile(
+        key: const ValueKey('training-open-exercises'),
+        icon: const Icon(AppIcons.exerciseDemo),
+        label: l10n.exerciseLibraryTitle,
+        semanticLabel: l10n.trainingExerciseBrowse,
+        tint: t.activityTint,
+        ink: t.activityInk,
+        onTap: () => showExerciseLibrary(context),
+      ),
+    ];
   }
 
   Widget _quickStart(
@@ -852,6 +887,7 @@ class _TrainingScreenState extends State<TrainingScreen> {
               ink: t.proteinInk,
               onTap: discuss != null ? () => discuss(plan) : widget.onOpenCoach,
             ),
+            ..._browseTiles(context),
           ],
         ),
         if (coachLog != null) ...[
@@ -920,11 +956,11 @@ class _TrainingScreenState extends State<TrainingScreen> {
       child: Row(
         children: [
           Container(
-            width: 28,
-            height: 28,
+            width: IconButtonSize.large.target,
+            height: IconButtonSize.large.target,
             decoration: BoxDecoration(
               color: t.tile,
-              borderRadius: BorderRadius.circular(rChip),
+              borderRadius: BorderRadius.circular(rControl),
             ),
           ),
           const SizedBox(width: 12),
@@ -955,11 +991,7 @@ class _TrainingScreenState extends State<TrainingScreen> {
               const SkeletonBar(widthFactor: 0.72, height: 26),
               const SizedBox(height: 14),
               const SkeletonBar(widthFactor: 0.46),
-              const SizedBox(height: 14),
-              exercise(0.5, 0.34),
-              exercise(0.42, 0.3),
-              exercise(0.58, 0.36),
-              const SizedBox(height: 16),
+              const SizedBox(height: kSpace16),
               Container(
                 height: kPrimaryButtonHeight,
                 decoration: BoxDecoration(
@@ -967,6 +999,10 @@ class _TrainingScreenState extends State<TrainingScreen> {
                   borderRadius: BorderRadius.circular(rButton),
                 ),
               ),
+              const SizedBox(height: kSpace12),
+              exercise(0.5, 0.34),
+              exercise(0.42, 0.3),
+              exercise(0.58, 0.36),
             ],
           ),
         ),
@@ -977,64 +1013,52 @@ class _TrainingScreenState extends State<TrainingScreen> {
   Widget _empty(BuildContext context) {
     final t = context.t;
     final l10n = context.l10n;
-    return TrainingHeroCard(
+    return Column(
       key: const ValueKey('training-empty'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          HeadingSemantics(
-            level: 2,
-            child: Text(
-              l10n.trainingPageEmptyTitle,
-              textScaler: trainingHeadingScaler(context),
-              style: AppType.display(30, color: t.ink, height: 1.1),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TrainingTemplateWelcome(onBrowse: _browseTemplates),
+        const SizedBox(height: 14),
+        TrainingQuickGrid(
+          tiles: [
+            TrainingQuickTile(
+              key: const ValueKey('training-empty-coach'),
+              icon: const AppIcon(AppSymbol.coach),
+              label: l10n.trainingPageCoach,
+              tint: t.proteinSurface,
+              ink: t.proteinInk,
+              onTap: widget.onOpenCoach,
             ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            l10n.trainingPageEmptyBody,
-            style: AppType.ui(14, color: t.ink2, height: 1.45),
-          ),
-          const SizedBox(height: 20),
-          TrainingStartButton(
-            key: const ValueKey('training-empty-coach'),
-            label: l10n.trainingPageCoach,
-            icon: AppIcons.chatBubble,
-            onPressed: widget.onOpenCoach,
-          ),
-          const SizedBox(height: 10),
-          // The second path sits flush under the lit Coach action, as tall.
-          ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: kPrimaryButtonHeight),
-            child: SoftPillButton(
+            TrainingQuickTile(
               key: const ValueKey('training-empty-create'),
+              icon: const Icon(AppIcons.edit),
               label: l10n.trainingPageCreate,
-              tone: SoftPillTone.neutral,
-              expand: true,
+              tint: t.accentTintStrong,
+              ink: t.accentText,
               onTap: () => _edit(context),
             ),
+          ],
+        ),
+        // A finished workout needs no plan.
+        if (widget.onLogWorkout case final log?) ...[
+          const SizedBox(height: 6),
+          EatovaTextAction(
+            buttonKey: const ValueKey('training-empty-log'),
+            onTap: log,
+            icon: AppIcons.editNote,
+            label: l10n.trainingLogTitle,
           ),
-          // A finished workout needs no plan.
-          if (widget.onLogWorkout case final log?) ...[
-            const SizedBox(height: 6),
-            EatovaTextAction(
-              buttonKey: const ValueKey('training-empty-log'),
-              onTap: log,
-              icon: AppIcons.editNote,
-              label: l10n.trainingLogTitle,
-            ),
-          ],
-          if (widget.onOpenCoachLog case final coachLog?) ...[
-            if (widget.onLogWorkout == null) const SizedBox(height: 6),
-            EatovaTextAction(
-              buttonKey: const ValueKey('training-empty-log-coach'),
-              onTap: coachLog,
-              icon: AppIcons.mic,
-              label: l10n.trainingLogTellCoach,
-            ),
-          ],
         ],
-      ),
+        if (widget.onOpenCoachLog case final coachLog?) ...[
+          if (widget.onLogWorkout == null) const SizedBox(height: 6),
+          EatovaTextAction(
+            buttonKey: const ValueKey('training-empty-log-coach'),
+            onTap: coachLog,
+            icon: AppIcons.mic,
+            label: l10n.trainingLogTellCoach,
+          ),
+        ],
+      ],
     );
   }
 
@@ -1097,7 +1121,6 @@ class _TrainingScreenState extends State<TrainingScreen> {
           HeaderIconButton(
             key: const ValueKey('training-create'),
             icon: AppIcons.add,
-            tone: HeaderIconTone.primary,
             semanticLabel: l10n.trainingPageCreateTitle,
             onTap: () => _edit(context),
           ),

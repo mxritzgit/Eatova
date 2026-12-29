@@ -520,7 +520,22 @@ void main() {
       await tester.tap(back);
       await tester.pump();
       expect(find.byType(TrainingHistoryDetail), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(TrainingHistoryDetail), findsOneWidget);
+      final navigator = Navigator.of(tester.element(back));
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Reminder')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
       deletion.complete(SyncDelivery.delivered);
+      await tester.pumpAndSettle();
+      expect(find.text('Reminder'), findsOneWidget);
+      navigator.pop();
       await tester.pumpAndSettle();
       expect(find.text('Open fixture'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -787,6 +802,28 @@ void main() {
         expect(tester.getSemantics(row).label, spoken, reason: key);
       }
       semantics.dispose();
+    });
+
+    testWidgets('a short workout shows seconds in the history and its detail', (
+      tester,
+    ) async {
+      final snapshot = _entry().snapshot;
+      final entry = TrainingHistoryEntry(
+        snapshot: snapshot,
+        finishedAt: snapshot.startedAt.add(const Duration(seconds: 18)),
+      );
+      await withClock(Clock.fixed(now), () async {
+        await _host(
+          tester,
+          TrainingHistoryScreen(
+            entries: [entry],
+            onDelete: (_) async => SyncDelivery.delivered,
+          ),
+        );
+        expect(find.textContaining(' · 18 s'), findsOneWidget);
+        await _tap(tester, 'training-history-${entry.id}');
+        expect(find.textContaining(' · 18 s'), findsOneWidget);
+      });
     });
 
     testWidgets('a played workout without a duration is not tagged Logged', (

@@ -4825,3 +4825,414 @@ reviewed image by image. Merged into `design/ui-polish-2026-11-01`.
   layout; a menu trigger in the library (Training has `training_menu.dart`).
 - Device checks for this round: the whole app in both themes, with a
   screen reader (undo toasts, picker rows), and at the largest text size.
+
+## App review and screen checks, 2026-12-26
+
+Local changes on top of `1548807d`. Ten reviewers covered the Flutter
+client, then five independent reviewers checked the fixes and edge cases.
+The existing Figtree, Bricolage Grotesque, DM Mono, theme tokens and icon
+family remain in place. No dependency, backend, schema or deployment change.
+
+### Behavior to preserve
+
+- An explicit rename of a named favorite keeps its stored key. A seemingly
+  free name may be another pin's key outside the 200-row boot snapshot.
+  An exact lookup tie in the loaded set is a conflict. Similar but distinct
+  densities can be edited and undone independently. The snapshot can still
+  miss a duplicate on another device. See the [offline and collision
+  tests](../test/food/favorite_upc_spelling_store_test.dart).
+- Quick entries retain their serving count. A plan for one serving scales
+  a weighed batch like any other plan. Original free-text amounts stay
+  labeled separately in the [recipe](../test/recipes/recipe_copy_text_test.dart)
+  and [shopping export](../test/meal_plan/shopping_copy_text_test.dart).
+  Recipe deletion waits for the [undo window](../test/recipes/recipe_delete_undo_test.dart)
+  and restores the row on a failed local commit.
+- Publish current-day intake after delayed reads, including midnight.
+  Today's steps can appear before a completed day contributes to the mean.
+  Reminder planning follows saved goal changes, weekly checks, weigh-in
+  edits, imports and undo. A late permission read respects each reminder's
+  own setting. See [reminder tests](../test/reminders/).
+- Login codes follow the current address. A successful resend clears the old
+  digits. A late camera result cannot dismiss the underlying entry form.
+  Coach history updates while open and the meal shortcut stays available
+  independently of question quota. Training uses completed sets for weight
+  carry-over and actual repetitions for progression suggestions.
+
+### Visual evidence
+
+Reviewed all 21 named Flutter screen classes and additional sheets,
+dialogs and error states using widget renders with test data. The local
+gallery is at `.agents/review-ui-2026-12-26/index.html` (ignored). It pairs
+eight before/after examples and includes the 29 stops from the
+[layout sweep](../test/responsive/app_layout_sweep_test.dart).
+The compact reference is 320 × 568 at 200% text. Check the rendered
+labels as well as exceptions. The original Today heading, numeric goals
+and tab names could break or truncate with no framework error.
+
+Native camera hardware, actual OS permission prompts, TalkBack and VoiceOver,
+live sign-in, purchases and notification delivery still need device checks.
+The two pre-existing untracked test files were left untouched.
+
+### Local verification
+
+Flutter 3.47.2 and Dart 3.13.2. Strict analysis passed. The final
+isolated run used the 753 tracked Flutter test files, dummy Supabase
+defines, coverage, 12 workers and a two-minute timeout under Windows.
+All 6,585 tests passed. The repository's LCOV parser counted 56,527 of
+58,583 lines (96.49%). The blocked-drag test for the saving analysis sheet
+emitted a nonfatal hit-test warning while checking that it stays open.
+The [settings subscription test](../test/settings_screen_test.dart) now
+pins the fixture date so the 60-day hold window cannot expire during CI.
+The two untracked tests passed separately with the focused set.
+
+All 14 layout configurations also passed with bundled fonts in the local
+capture harness. The real-font check reproduced a split calorie target
+on the old build and passed after the fix. The final changed source and
+test files matched the workspace by hash. Python tooling checks (57 + 7),
+Edge Function lint, six Deno entry checks, 804 function tests, 19 offline
+evaluation tests and a redacted Gitleaks diff scan passed. No live calls,
+push, PR, release build or installation.
+
+## Second full-app review, 2026-12-26
+
+The starting point was the uncommitted screen review above on
+`1548807d`. Ten new reviewers traced the feature and persistence paths.
+Two independent reviewers checked the changes, including the late results
+from the first round. Changes remain local.
+
+- [Sync](../test/outbox/outbox_delivery_progress_test.dart) now adopts
+  background receipts on resume, explicit retry and the next local commit.
+  An early profile response can no longer expose onboarding while other
+  boot reads are pending. A fresh outage starts with the first retry delay.
+- [Consent](../test/ai_consent/ai_consent_cache_test.dart) separates an
+  unsent withdrawal from the cached grant. The encrypted withdrawal stays
+  with its account across logout and retries on reconnect or resume.
+  Account deletion clears both. See the local [privacy text](../PRIVACY.md).
+- Food edits and undo retain the stored identity of named recents. A
+  name-only edit preserves the nutrients and components. Input limits apply
+  before a single component or the total is clamped. Small known portions
+  retain their density for reuse. Planned meals changed on another device
+  use the [server outcome](../test/meal_plan/meal_plan_server_reconcile_test.dart).
+- Recipe imports, shopping and cooking distinguish original amounts from
+  scaled quantities. Timer parsing handles fractions. Finishing a workout,
+  restoring a recipe or saving a plan leaves an intervening route open.
+  Training duration includes recovery between exercises. Late permission
+  prompts no longer complete hidden sets. Scale import resumes across a
+  full read batch and rechecks duplicates after outstanding writes.
+- Registration and password recovery can return to code entry without
+  a resend. Onboarding requires a visible confirmation step. Coach keeps
+  late replies and retries in the right conversation. UTC rollover cannot
+  spend today's quota on a response from yesterday. Purchases and restores
+  ignore stale account and plan results.
+
+### Release dependencies
+
+Apply the [Apple ordering migration](../supabase/migrations/20261226100000_apple_subscription_ordering.sql)
+before deploying the affected `store-notifications` and
+`subscription-verify` functions. The latter shares the Play mapping.
+An earlier period's refund cannot supersede a newer verified purchase.
+The [database regression](../test/migrations/premium_subscriptions_rls.sql)
+covers renewal, token-bound reassignment and refund reversal. Deploying
+these changes and installing a new app build remain separate steps.
+
+The billing and Health checks used synthetic data. No production service,
+store purchase or native permission dialog was exercised.
+
+### Second review verification
+
+The final isolated checkout matched the changed Flutter, test and backend
+files by hash. Flutter 3.47.2 strict analysis passed. All 6,642 tests in the
+753 tracked test files passed with dummy defines, 12 workers and a two-minute
+timeout. The repository LCOV parser counted 56,964 hits on 58,941 lines
+(96.65%). The intentional blocked drag in the meal description test still
+prints its nonfatal hit-test warning. The Android debug build with test
+configuration passed signature verification. Flutter warned of future
+Gradle, AGP and Kotlin support changes. No toolchain changes were made.
+
+The Google refund regression failed on the previous handler and passed on
+the updated handler. Deno lint, six entry-point checks, 804 function tests
+and 19 evaluation tests passed. Local PostgreSQL 17 reproduced the Apple
+failure before the new migration. All 63 migrations, cross-user checks,
+budget and concurrency tests, and the offline upgrade passed. A synthetic
+dump restored to a separate database in the same disposable cluster matched
+all 32 tables and schema permissions. This used local PostgreSQL in WSL,
+outside the Docker-based CI job. The 136 operations checks passed on Ubuntu
+after a Windows temporary Git fixture could not initialize. The 64 Python
+tooling checks, 34 transport, timing and configuration checks, whitespace
+check and redacted secret scans passed. No iOS build or real-device test.
+
+## Screen and behavior review, 2026-12-27
+
+Ten parallel reviews covered Today and Trends, Food, capture, recipes,
+planning and shopping, training, Coach, account and billing, authentication
+and onboarding, and unused code. Changes are local on the existing branch.
+The [previous release dependencies](#release-dependencies) still apply.
+
+### Behavior to preserve
+
+- The diary reserves the measured height of the search and quota area.
+  [The last action](../test/food_tab_layout_test.dart) and
+  [Coach send](../test/coach_compact_keyboard_test.dart) both cleared their
+  respective obstacles by 14 logical pixels in the 320 × 568, 200% fixtures.
+  The simulated keyboard took 260 pixels. A long diary entry may exceed
+  the viewport. The [layout walk](../test/responsive/app_layout_sweep_test.dart)
+  checks which part actually receives taps.
+- The [shopping receipt](../test/meal_plan/meal_plan_receipt_layout_test.dart)
+  gives the completion stamp its own space. [Long notices](../test/app_snack_test.dart)
+  scroll their message independently of Undo. Favorites, slot names, editors
+  and history controls reflow at large text sizes.
+- [Sheet completion](../lib/src/widgets/design/sheets.dart) targets the
+  initiating route even when a reminder appears above it. Keep drag guards
+  mounted across edits to preserve focus. After [account deletion](../test/delete_account_confirmation_test.dart)
+  the cache has closed. Sign-out checks the original shell and login separately
+  from the store's ability to accept writes.
+- [Barcode entry](../test/barcode_scanner_schliess_rennen_test.dart) keeps
+  extra digits for validation. A valid prefix could identify another product.
+  The selected meal slot survives delayed suggestions. Partial nutrition
+  values remain distinguishable from measured zeros. Planner selection can
+  reach recipes beyond the first 50. Export counts reflect successful records.
+- Seven unused localization keys were removed from both languages. Both
+  catalogs have 2,181 keys. The only Dart file outside the main import graph
+  is the intentionally separate [preview library](../lib/src/widgets/design/design_previews.dart).
+  The training artwork remains bundled and the source README stays in the repo.
+
+### Local visual evidence
+
+The ignored gallery at `.agents/screen-review-2026-12-27/index.html`
+has six paired examples, 29 stops at two positions and two phone settings,
+and 24 additional captures including all eight onboarding steps. The
+fixtures use synthetic data, bundled fonts and simulated system insets.
+The gallery loaded and switched views at 320, 390 and 1,280 CSS pixels.
+The first verification run exposed six failures in account deletion,
+diary navigation, the numeric input rule and the layout walk. Each affected
+test passed after the fixes. A separate set of regression cases reproduced
+29 failing test cases on the preceding local snapshot.
+
+### Offline verification
+
+Flutter 3.47.2 strict analysis passed. The final isolated run passed all
+6,663 tests across 753 tracked test files with dummy defines, 12 workers
+and a two-minute timeout. No missed-pointer warnings remained. The LCOV
+parser counted 57,274 of 59,200 lines (96.75%). The changed source, test,
+backend and package files matched the isolated run by hash. All 14 layout
+configurations passed again with the bundled fonts. The two pre-existing
+untracked developer test files were excluded and left unchanged.
+
+The Android ARM64 debug APK built with dummy configuration and passed
+signature verification. Its training assets contained only `nightstudio.png`.
+Flutter warned of future support changes for Gradle, AGP and Kotlin.
+No release, installation, push, deployment or toolchain change was made.
+Native iOS, hardware interaction, real purchases, live services and actual
+screen readers still require separate verification.
+
+Deno lint, six function entry points, 804 function tests and 19 evaluation
+tests passed. The only server change in this pass removes an unused field
+in the [Coach handler](../supabase/functions/coach-chat/handler.ts).
+No database migration changed in this pass. The 136 operations tests,
+three email template tests and seven release checks passed on Ubuntu.
+The release check used the source checkout for Git history. Windows ran
+the 34 transport, timing and configuration checks with the installed Deno
+and 64 Python tooling tests.
+
+## Workout templates and offline 3D demonstrations, 2026-12-28
+
+The later realistic athlete pass below supersedes the first figure,
+its package measurements and its export process.
+
+The [Training design](TRAINING-DESIGN.md#templates-and-exercise-demonstrations-2026-12-28)
+now covers five editable templates with 14 workouts. The
+[exercise catalog and references](TRAINING_EXERCISES.md) cover 20 movements
+without training equipment and ten with dumbbells. The library filters by
+equipment and searches names and body regions. Existing training plans and
+Coach drafts can use the same demonstrations for known names. German and
+English names work across a language switch. Unrecognized variations keep
+their original controls. No schema, backend or dependency changes.
+
+Saving uses the existing editor and account-bound manual plan callback.
+The [adoption test](../test/training/training_templates_test.dart) checks
+selection, a stable retry ID and the separate start action. The
+[player tests](../test/training/exercise_demo_player_test.dart) check that
+watching a demonstration preserves drafts and does not start an interval
+out of sight. On entry to a new exercise, auto-scroll includes its title
+if the card fits. Later sets keep the active row anchored. Scrolling back
+to the header on every set disrupted quick taps on Complete and Undo.
+
+The [Blender export](../tool/training/export.py) is reproducible with
+Blender 5.2.1. The 76,260-byte rig includes all 30 cycles. The second review
+found a wrist roll discontinuity, weight intersections, a hidden crossing
+arm and a misleading plank cue. The revised export checks each transition
+including the loop seam. The app supports two viewpoints, pause, half speed,
+scrubbing and a static frame with manual play for Reduce Motion. The
+[playback tests](../test/training/exercise_demo_test.dart) exercise both
+views. A separate local walk checked all 30 sheets in four combinations
+of language, viewport and text scale. The ignored local gallery in
+`.agents/training-motion-2026-12-28/index.html` includes offline previews
+and eight Flutter captures. Only the shared rig ships with the app.
+
+### Package measurement
+
+Android ARM64 profile builds with the same Flutter 3.47.2 SDK and dummy
+configuration measured 77,671,749 bytes before and 77,940,972 after
+(+269,223 bytes, 0.35%). Both signatures verified. An intermediate APK
+had a 20,753,215-byte gap between ZIP entries after incremental repacking.
+The fresh output had normal alignment padding. Use clean output directories
+for size comparisons. The Android profile delta is specific to these builds.
+Verify download size, smoothness and power use on iOS separately. Nothing
+was committed, deployed or installed on a device.
+
+### Final local checks
+
+The final isolated checkout passed strict analysis and all 6,674 Flutter
+tests from 758 test files with dummy configuration. The repository LCOV
+parser counted 58,296 covered lines out of 60,243 (96.77%). All changed
+Dart, test, asset and package inputs matched the clean Android build by
+hash. The initial studio color rule failure and subsequent multi-set
+scroll regressions were fixed and retested. The seven clock checks and
+Ruff passed. The Blender source regenerated the exact shipped binary.
+The gallery search, playback, device widths and all 30 preview files were
+checked locally. Two pre-existing untracked development tests were left
+alone. Flutter still warns about upcoming Gradle, AGP and Kotlin support
+changes. No toolchain or lockfile change was required.
+
+## Realistic exercise artwork, 2026-12-28
+
+The owner chose a realistic athlete in understated sportswear. Ten agents
+contributed to the review, choreography, cameras, gallery layout and
+playback. All 30 exercises and both angles use the clothed Microsoft
+Rocketbox Sports Male 04 model with a muted kit. The
+[MIT notice](../assets/training/ROCKETBOX-LICENSE.txt) is packaged with it.
+See the [source and rebuild procedure](TRAINING-DESIGN.md#regenerating-the-artwork).
+
+The previous segmented figure and run-time geometry renderer have been
+replaced. Blender retargets the motion before release. A desktop renderer
+produces transparent WebP sheets. The library uses one shared thumbnail
+sheet. Only the active view is decoded for playback. When switching, the
+old view stays available until its replacement succeeds. The player
+disposes stale and superseded images. Playback starts after the sheet
+entrance, with manual playback under Reduce Motion. Timers, selection,
+account ownership and workout history retain their existing behavior.
+
+The separate desktop preview is at
+`.agents/training-athlete-2026-12-28/index.html`. It reads the same
+60 views, provides playback and scrubbing, and compares actual before/after
+Flutter screenshots. Its movie, GIF and standalone 48-frame Blender example
+are excluded from the app. The earlier preview folder documents the initial
+prototype. Test data and sample dates in the captures are synthetic.
+
+### Size and visual verification
+
+The current motion directory contains 14,291,841 bytes. The clean Android
+profile APK grew from 77,940,972 to 92,148,400 bytes (+14,207,428 bytes).
+The APK signature and all packaged movement files were checked. The
+largest individual view is approximately 34.1 MiB decoded as RGBA, excluding
+engine overhead and the other view held briefly during an angle change.
+Check frame pacing, peak memory during repeated angle changes and actual
+download size on a physical iPhone.
+
+The offline raster checks covered all 60 views, movement and loop closure.
+The local UI walk covered 30 exercises in four screen, text and language
+configurations with the bundled fonts. The desktop preview was checked at
+320, 390 and 1,280 pixels. The Android SDK emitted the existing Gradle, AGP
+and Kotlin support warnings. There was no dependency or lockfile change.
+
+The final isolated checkout passed strict analysis and all 6,675 Flutter
+tests across 758 test files. LCOV recorded 58,216 of 60,161 lines (96.77%).
+All 62 files in the motion directory reproduced byte-for-byte on the same
+machine after a separate export and render. Ruff passed for the four
+offline tools. The changes remain local, with no installation or deployment.
+
+## Active workout and motion revision, 2026-12-29
+
+The [research record](WORKOUT-RESEARCH.md) compares seven workout flows,
+42 video samples and motion sources. No real-person footage ships. The
+existing clothed Rocketbox model has new shoulder, elbow, forearm, hand and
+contact animation. The jumping jack uses measurements from CMU trial 22/16.
+The other 29 movements are authored. Retain both notices in
+`assets/training/`. [Training design](TRAINING-DESIGN.md) covers generation,
+pose choices and playback ownership.
+
+The visible exercise now leads the player and automatically demonstrates a
+recognized movement. The overview, set editor, timer, progress, next
+exercise, compact and expanded rest states, and finish sheet were revised.
+The player retains the original ledger order and deadlines. Unrecognized
+custom names retain their text. The large image is released offscreen or
+under another route. Reduced motion shows the poster until explicit play.
+The elapsed digits in the header and finish sheet now subscribe to a single
+value sampled from the session clock.
+
+The ignored local preview `.agents/workout-2026-12-29/index.html` includes
+a 19-second Flutter capture with synthetic data. Its comparison control
+aligns cycle position at the new speed. It reads the previous version from
+the frozen local preview and the new version from the app. Browser checks
+covered all 60 view pairs, controls, search and filters at 320, 390 and
+1,280 pixels. None of the comparison images or movies are packaged.
+
+### Checks and remaining device work
+
+The isolated full pass completed 6,677 tests across 759 test files with
+58,758 of 60,711 lines covered (96.78%). After that snapshot, the small
+screen clock placement and finish-sheet clock synchronization were refined.
+Both regressions failed against the earlier layouts and passed with the
+fixes. The last build passed strict analysis. The next run covered
+602 training and responsive tests. The final pass
+covered 280 targeted checks including eight local rendering and lifecycle
+checks. A further pass of the 17 test files referring to the player passed
+all 218 tests. The runs overlap. Ruff passed for all four rendering tools.
+The project still reports upcoming Flutter support changes for its
+existing Gradle, AGP and Kotlin versions.
+
+The clean Android arm64 profile APK used dummy configuration and measured
+94,298,266 bytes. Its signature, all 62 motion files (16,448,413 bytes)
+and both credit files were verified. An incremental APK with the same
+content lengths had a 21 MB gap before a native library. Use a fresh
+build directory when comparing package sizes.
+A single decoded view can reach 33.2 MiB before engine overhead and
+transient angle-switch allocations.
+Measure frame pacing, energy and peak memory on a physical iPhone. Inspect
+overhead shoulder contours and floor contacts during form review. No store
+download size was measured. No backend changes, dependency changes,
+commit or deployment were made in this revision.
+
+At the owner's request the regular x86_64 debug build was installed in
+place on Android Studio's Pixel_PlayStore emulator and launched. Match
+the existing local build number with `--build-number=420` to avoid Android's
+downgrade rejection of the manifest default (4). The project version was
+left unchanged. The app held foreground focus and showed navigation.
+The profile APK with dummy configuration was never installed.
+
+## Puls implementation and Atlas integration, 2026-12-29
+
+The owner selected the fifth HTML concept and the white anatomical
+athlete. The [native player](TRAINING-DESIGN.md#puls-workout-player-2026-12-29)
+uses a violet background, a mint movement dial and locally bundled DM Sans.
+The [artwork guide](ATLAS-MOTION.md) supersedes the earlier renderer.
+All 62 bundled motion files match the approved prototype. Blender and
+the offline renderer independently reproduced the geometry caches and
+60 exercise sheets. The screen and expanded viewer share speed, angle,
+pause and phase. A single still can bridge a view transition. Hidden
+playback releases the full atlas. A camera switch can temporarily require
+roughly 112 MiB for two decoded views. Measure on an actual iPhone.
+
+The set editor keeps the effective rest, timer choices and paused time
+in the local checkpoint. Durations lock after starting a timed exercise
+with completed sets to protect previous results. Completed history freezes
+the chosen exercise duration while the saved plan and server schema stay
+unchanged. A bad weight prevents automatic logging. Changing a future
+rest to zero refreshes the phase message as well as the follow-up alarm.
+
+The 10 implementation tasks and 3 independent reviews covered playback,
+UI, recovery, timing, alerts and validation. The last full Flutter run had
+6,684 passes and a failing first-card visibility check (96.72% line coverage).
+The final isolated pass included that regression and all 301 targeted
+tests passed. Strict analysis passed on the same sources. Five additional
+capture scenarios passed with local fixture data. At 320 px with double
+text and in short landscape, the primary action requires scrolling. The
+local demonstration is under `.agents/puls-native-2026-12-29/`.
+
+The regular Android x86_64 debug APK used the existing local build number
+420. Its signature, motion files, both credits and the new font were
+verified. It was installed in place on Pixel_PlayStore. The main activity
+launched and showed Flutter navigation. No account data was entered and no
+workout was logged on the emulator. Android Studio was started. Its project
+trust decision and any security settings remain with the owner. No changes
+were committed, pushed, installed on iOS or deployed to a backend.

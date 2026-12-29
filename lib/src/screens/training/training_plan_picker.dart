@@ -90,7 +90,9 @@ class _TrainingPlanPickerState extends State<TrainingPlanPicker> {
             SheetField(
               key: const ValueKey('training-plan-search'),
               controller: _search,
-              hint: l10n.trainingStudioSearch,
+              hint: narrowWithLargeText(context)
+                  ? l10n.foodSearchButtonTooltip
+                  : l10n.trainingStudioSearch,
               semanticLabel: l10n.trainingStudioSearch,
               prefix: Icon(AppIcons.search, color: t.ink2),
               onChanged: (value) =>

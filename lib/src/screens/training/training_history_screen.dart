@@ -277,7 +277,7 @@ class _TrainingHistoryDetailState extends State<TrainingHistoryDetail> {
         icon: AppIcons.delete,
         tone: SnackTone.error,
       );
-      Navigator.pop(context);
+      finishOwnRoute(context);
     } catch (_) {
       if (mounted) setState(() => _error = l.trainingHistoryDeleteError);
     } finally {
@@ -310,7 +310,10 @@ class _TrainingHistoryDetailState extends State<TrainingHistoryDetail> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      PopScope(canPop: !_busy, child: _detail(context));
+
+  Widget _detail(BuildContext context) {
     final l = context.l10n;
     final t = context.t;
     final entry = widget.entry;
@@ -411,15 +414,12 @@ class _SummaryCard extends StatelessWidget {
             .format(finished);
     final timed = trainingEntryHasDuration(entry);
     String? span;
-    String? minutes;
+    String? duration;
     if (timed) {
       final time = _timeOfDay(context);
       final started = snapshot.startedAt.toLocal();
       span = '${time.format(started)}–${time.format(finished)}';
-      minutes = l.trainingDurationMinutes(
-        (entry.finishedAt.difference(snapshot.startedAt).inSeconds / 60)
-            .round(),
-      );
+      duration = trainingWorkoutDuration(l, entry);
     }
     final sets = Semantics(
       container: true,
@@ -481,20 +481,20 @@ class _SummaryCard extends StatelessWidget {
                   text: day,
                 ),
               ),
-              if (span != null && minutes != null)
+              if (span != null && duration != null)
                 Semantics(
                   container: true,
                   label: [
                     l.trainingHistoryStarted(
                       _date(context, snapshot.startedAt),
                     ),
-                    minutes,
+                    duration,
                   ].join(', '),
                   excludeSemantics: true,
                   child: TrainingMetaItem(
                     key: const ValueKey('training-history-detail-time'),
                     icon: AppIcons.schedule,
-                    text: '$span · $minutes',
+                    text: '$span · $duration',
                   ),
                 ),
             ],

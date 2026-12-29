@@ -5,6 +5,7 @@ import 'package:clock/clock.dart';
 
 import '../models/training_plan.dart';
 import '../models/training_history.dart';
+import '../models/training_limits.dart';
 import '../models/training_session.dart';
 
 /// Last time's weight for set `setIndex` of exercise `exerciseIndex`, already
@@ -29,12 +30,14 @@ final class TrainingSessionController extends ChangeNotifier {
     int workoutIndex = 0,
     Duration Function()? monotonicNow,
     bool Function()? canRun,
+    bool Function(TrainingSetReference)? canAutoLog,
     bool autoTick = true,
     TrainingLastWeight? lastWeight,
   }) : this._(
          _initial(plan, workoutIndex),
          monotonicNow,
          canRun,
+         canAutoLog,
          autoTick,
          lastWeight,
          fresh: true,
@@ -46,12 +49,14 @@ final class TrainingSessionController extends ChangeNotifier {
     TrainingSessionSnapshot snapshot, {
     Duration Function()? monotonicNow,
     bool Function()? canRun,
+    bool Function(TrainingSetReference)? canAutoLog,
     bool autoTick = true,
     TrainingLastWeight? lastWeight,
   }) : this._(
          snapshot,
          monotonicNow,
          canRun,
+         canAutoLog,
          autoTick,
          lastWeight,
          fresh: false,
@@ -61,6 +66,7 @@ final class TrainingSessionController extends ChangeNotifier {
     TrainingSessionSnapshot snapshot,
     Duration Function()? monotonicNow,
     this._canRun,
+    this._canAutoLog,
     this._autoTick,
     this._lastWeight, {
     required bool fresh,
@@ -68,6 +74,8 @@ final class TrainingSessionController extends ChangeNotifier {
        sessionId = snapshot.sessionId,
        workoutIndex = snapshot.workoutIndex,
        _startedAt = snapshot.startedAt,
+       _held = Duration(milliseconds: snapshot.heldMilliseconds),
+       _restDurations = snapshot.restDurations?.toList(),
        _actuals = {
          for (final actual in snapshot.actualSets) actual.reference: actual,
        },
@@ -79,6 +87,9 @@ final class TrainingSessionController extends ChangeNotifier {
        _remaining = Duration(milliseconds: snapshot.remainingMilliseconds),
        _completed = snapshot.completedSets.toSet(),
        _skipped = snapshot.skippedSets.toSet() {
+    if (snapshot.timerDurations case final targets?) {
+      _timedWorkout = _withTargets(targets);
+    }
     // Test seam: a monotonic source offsets the wall clock read once here.
     if (monotonicNow != null) {
       final base = clock.now().toUtc().subtract(monotonicNow());
@@ -119,13 +130,18 @@ final class TrainingSessionController extends ChangeNotifier {
   final int workoutIndex;
   final String sessionId;
   final bool Function()? _canRun;
+  final bool Function(TrainingSetReference)? _canAutoLog;
   final bool _autoTick;
   final TrainingLastWeight? _lastWeight;
   late final DateTime Function() _now;
   final Map<TrainingSetReference, TrainingSetActual> _actuals;
   final Set<TrainingSetReference> _completed;
   final Set<TrainingSetReference> _skipped;
+  List<int>? _restDurations;
   DateTime _startedAt;
+  Duration _held;
+  DateTime? _holdStart;
+  TrainingWorkout? _timedWorkout;
   bool _started = false;
   int? _draftReps;
   double? _draftWeightKg;
@@ -142,7 +158,71 @@ final class TrainingSessionController extends ChangeNotifier {
   bool _lastPhaseEndSeen = false;
   (int, int)? _notifiedKey;
 
-  TrainingWorkout get workout => plan.workouts[workoutIndex];
+  TrainingWorkout get workout => _timedWorkout ?? plan.workouts[workoutIndex];
+
+  TrainingWorkout _withTargets(List<int> seconds) {
+    final source = plan.workouts[workoutIndex];
+    return source.copyWith(
+      exercises: [
+        for (final (i, ex) in source.exercises.indexed)
+          ex.isTimed ? ex.copyWith(durationSeconds: seconds[i]) : ex,
+      ],
+    );
+  }
+
+  /// History stores one duration per exercise. Once a set is logged, do
+  /// not change its duration by editing the goal for a subsequent set.
+  bool get canSetTimer =>
+      !_disposed &&
+      phase == TrainingSessionPhase.exercise &&
+      exercise.isTimed &&
+      !isRunning &&
+      remaining == phaseDuration &&
+      !_completed.any((r) => r.exerciseIndex == exerciseIndex);
+
+  void setExerciseTimer(TrainingSetReference target, int seconds) {
+    if (!canSetTimer || target != _current) return;
+    TrainingJson.integer(
+      seconds,
+      TrainingLimits.durationSecondsMin,
+      TrainingLimits.durationSecondsMax,
+    );
+    if (seconds == exercise.durationSeconds) return;
+    final targets = [
+      for (final ex in workout.exercises) ex.durationSeconds ?? 0,
+    ];
+    targets[exerciseIndex] = seconds;
+    _timedWorkout = _withTargets(targets);
+    _remaining = phaseDuration;
+    _changed();
+  }
+
+  TrainingPlan get _completedPlan {
+    if (_timedWorkout == null) return plan;
+    final workouts = plan.workouts.toList();
+    workouts[workoutIndex] = workout;
+    return plan.copyWith(proposal: plan.proposal.copyWith(workouts: workouts));
+  }
+
+  int restSecondsFor(int index) =>
+      _restDurations?[index] ?? workout.exercises[index].restSeconds;
+
+  /// Only future rests in this exercise change. An active countdown and
+  /// the source prescription must always keep their original meaning.
+  void setExerciseRest(TrainingSetReference target, int seconds) {
+    if (_disposed ||
+        _phase != TrainingSessionPhase.exercise ||
+        target != _current) {
+      return;
+    }
+    TrainingJson.integer(seconds, 0, TrainingLimits.restSecondsMax);
+    if (seconds == restSecondsFor(exerciseIndex)) return;
+    final rests = _restDurations ??= [
+      for (final ex in workout.exercises) ex.restSeconds,
+    ];
+    rests[exerciseIndex] = seconds;
+    _changed();
+  }
 
   /// The exercise under the ledger cursor (during a rest: the one just done).
   TrainingExercise get exercise => workout.exercises[exerciseIndex];
@@ -182,7 +262,7 @@ final class TrainingSessionController extends ChangeNotifier {
     seconds: switch (phase) {
       TrainingSessionPhase.exercise => exercise.durationSeconds ?? 0,
       // Rest between exercises uses the completed exercise's rest.
-      TrainingSessionPhase.rest => exercise.restSeconds,
+      TrainingSessionPhase.rest => restSecondsFor(exerciseIndex),
       TrainingSessionPhase.review => 0,
     },
   );
@@ -193,8 +273,28 @@ final class TrainingSessionController extends ChangeNotifier {
   /// Time since the first ✓ or ▶; null before it.
   Duration? get elapsed {
     if (!_started) return null;
-    final value = _now().difference(_startedAt);
+    final value = (_holdStart ?? _now()).difference(_startedAt) - _held;
     return value.isNegative ? Duration.zero : value;
+  }
+
+  /// Only an explicit workout pause stops the active time. The ordinary
+  /// pause command is for a countdown and leaves the workout clock alone.
+  void holdWorkout() {
+    if (_disposed ||
+        _holdStart != null ||
+        _phase == TrainingSessionPhase.review) {
+      return;
+    }
+    if (_started) _holdStart = _now();
+    pause();
+  }
+
+  void releaseWorkout() {
+    final since = _holdStart;
+    if (since == null || _disposed) return;
+    _holdStart = null;
+    final interval = _now().difference(since);
+    if (!interval.isNegative) _held += interval;
   }
 
   List<TrainingSetReference> get completedSets => List.unmodifiable(_completed);
@@ -560,33 +660,39 @@ final class TrainingSessionController extends ChangeNotifier {
   /// Foreground refresh: applies passed deadlines while the player is shown.
   void tick() {
     if (_disposed || _endsAt == null || !(_canRun?.call() ?? true)) return;
-    if (_catchUp(_now())) {
+    if (_catchUp(_now(), foreground: true)) {
       _changed();
     } else if (_displayKey != _notifiedKey) {
       notifyListeners();
     }
   }
 
-  /// Applies every deadline passed by [now] (default: this controller's
-  /// clock; spec A4): a timed set completes at its deadline, its rest runs
-  /// from there, and a following timed set starts only when that end was seen
-  /// in the foreground. True if anything changed.
+  /// On returning to the player, apply deadlines passed while it was hidden.
+  /// A timed set completes at its deadline and its rest runs from there.
+  /// Only a foreground [tick] may start the next timed set or play a cue.
   bool catchUp([DateTime? now]) {
-    if (_disposed || !_catchUp(now?.toUtc() ?? _now())) return false;
+    if (_disposed || !_catchUp(now?.toUtc() ?? _now(), foreground: false)) {
+      return false;
+    }
     _changed();
     return true;
   }
 
-  bool _catchUp(DateTime now) {
+  bool _catchUp(DateTime now, {required bool foreground}) {
     var changed = false;
-    var seenSoFar = true;
+    var seenSoFar = foreground;
     for (;;) {
       final ends = _endsAt;
       if (ends == null || now.isBefore(ends)) return changed;
-      final seen =
-          seenSoFar &&
-          now.difference(ends) <= _seenWindow &&
-          (_canRun?.call() ?? true);
+      // The form still holds an invalid draft. Stop at zero for an
+      // explicit correction and confirmation, as after a cold start.
+      if (_phase == TrainingSessionPhase.exercise &&
+          _canAutoLog?.call(_current) == false) {
+        _endsAt = null;
+        _remaining = Duration.zero;
+        return true;
+      }
+      final seen = seenSoFar && now.difference(ends) <= _seenWindow;
       seenSoFar = seen;
       changed = true;
       _phaseEnds++;
@@ -597,7 +703,10 @@ final class TrainingSessionController extends ChangeNotifier {
         _record(_current, reps: null, weightKg: _draftWeightKg, at: ends);
         _afterCompletion(ends, chain: seen);
       } else {
-        _endRest(chain: seen, at: ends);
+        _endRest(
+          chain: seen && _canAutoLog?.call(activeSet!) != false,
+          at: ends,
+        );
       }
     }
   }
@@ -648,7 +757,7 @@ final class TrainingSessionController extends ChangeNotifier {
       _toReview();
       return;
     }
-    if (exercise.restSeconds > 0) {
+    if (restSecondsFor(exerciseIndex) > 0) {
       _phase = TrainingSessionPhase.rest;
       _remaining = phaseDuration;
       _endsAt = at.add(phaseDuration);
@@ -760,7 +869,7 @@ final class TrainingSessionController extends ChangeNotifier {
       snapshot: TrainingSessionSnapshot(
         sessionId: sessionId,
         startedAt: _startedAt,
-        plan: plan,
+        plan: _completedPlan,
         workoutIndex: workoutIndex,
         exerciseIndex: workout.exercises.length - 1,
         setIndex: workout.exercises.last.sets - 1,
@@ -794,6 +903,11 @@ final class TrainingSessionController extends ChangeNotifier {
 
   TrainingSessionSnapshot snapshot() => TrainingSessionSnapshot(
     sessionId: sessionId,
+    restDurations: _restDurations,
+    timerDurations: _timedWorkout == null
+        ? null
+        : [for (final ex in workout.exercises) ex.durationSeconds ?? 0],
+    heldMilliseconds: _held.inMilliseconds,
     startedAt: _startedAt,
     actualSets: actualSets,
     draftReps: _draftReps,

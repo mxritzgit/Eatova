@@ -410,14 +410,14 @@ void main() {
       expect(plan.workouts, hasLength(1));
     });
 
-    test('duration estimates count work and between-set rests only', () {
+    test('duration includes rests between exercises but no final rest', () {
       final draft = _draft();
       final reps = draft.workouts.first.exercises.first;
       final timed = draft.workouts.first.exercises.last;
       expect(reps.estimatedDurationSeconds, 3 * 10 * 3 + 2 * 60);
       expect(timed.estimatedDurationSeconds, 3 * 45 + 2 * 60);
       expect(timed.copyWith(sets: 1).estimatedDurationSeconds, 45);
-      expect(draft.workouts.first.estimatedDurationSeconds, 465);
+      expect(draft.workouts.first.estimatedDurationSeconds, 465 + 60);
       expect(draft.workouts.first.totalSets, 6);
     });
   });

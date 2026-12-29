@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show OverflowBoxFit;
 
 import '../../../l10n/l10n.dart';
 import '../../../models/training_insights.dart'
@@ -8,15 +7,19 @@ import '../../../models/training_plan.dart';
 import '../../../models/training_session.dart';
 import '../../../services/training_session_controller.dart';
 import '../../../theme/app_tokens.dart';
+import '../../../training/exercise_catalog.dart';
+import '../../../training/exercise_muscles.dart';
 import '../../../widgets/design/design.dart';
 import '../training_actual_fields.dart' show formatTrainingWeight;
-import '../training_menu.dart';
+import '../exercise_demo.dart' show ExerciseIllustration;
 import 'player_format.dart';
+import 'player_motion.dart';
+import 'player_interval.dart';
 import 'player_set_row.dart';
+import 'puls.dart';
 
-/// One exercise of the list player (spec A3): done ones collapse to a
-/// summary line, the active one is expanded with its set rows, upcoming ones
-/// show the plan. Notes expand on demand.
+/// The active movement owns the stage and editable log. Other exercises
+/// are compact entries, with the most recent set available for undo.
 class PlayerExerciseCard extends StatelessWidget {
   const PlayerExerciseCard({
     super.key,
@@ -31,6 +34,15 @@ class PlayerExerciseCard extends StatelessWidget {
     required this.rowKey,
     required this.activeValid,
     required this.enabled,
+    this.onShowDemo,
+    this.restSeconds,
+    this.onRestTap,
+    this.onTimerChanged,
+    this.onOverview,
+    required this.move,
+    required this.viewportHeight,
+    required this.motionActive,
+    required this.intervalKey,
     this.copyRevision = 0,
     this.progression,
     this.onApplyProgression,
@@ -60,6 +72,15 @@ class PlayerExerciseCard extends StatelessWidget {
   /// False while a field of the active row holds an invalid value.
   final bool activeValid;
   final bool enabled;
+  final VoidCallback? onShowDemo;
+  final ExerciseMove? move;
+  final double viewportHeight;
+  final bool motionActive;
+  final int? restSeconds;
+  final VoidCallback? onRestTap;
+  final ValueChanged<int>? onTimerChanged;
+  final VoidCallback? onOverview;
+  final Key intervalKey;
 
   /// Counts Copy last time taps; only the active row receives it, so a row
   /// that stops being active is never force-replaced.
@@ -72,11 +93,268 @@ class PlayerExerciseCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final sets = [for (var i = 0; i < _exercise.sets; i++) _ref(i)];
+    final current = session.activeSet;
+    if (current != null && current.exerciseIndex == exerciseIndex) {
+      return _active(context, current, sets);
+    }
+    return _entry(context, sets);
+  }
+
+  Widget _active(
+    BuildContext context,
+    TrainingSetReference current,
+    List<TrainingSetReference> sets,
+  ) {
+    final l = context.l10n;
+    final exercise = _exercise;
+    final known = move;
+    final label = known != null && exercise.name == known.name(l)
+        ? known.pulsTitle(l)
+        : exercise.name;
+    final remaining = sets
+        .where((ref) => !session.isCompleted(ref) && !session.isSkipped(ref))
+        .length;
+    final others = sets.where((ref) => ref != current).toList();
+    final count = current.setIndex + 1;
+    final pause = restSeconds ?? exercise.restSeconds;
+    final rest = enabled ? onRestTap : null;
+    final compact = MediaQuery.sizeOf(context).width < 365;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
+    final titleStyle = Puls.text(
+      compact || label.length > 15 ? 28 : 34,
+      weight: FontWeight.w800,
+      spacing: -1.35,
+      height: 1.12,
+    );
+    final info = known != null && onShowDemo != null;
+    final hint = known?.pulsSubtitle(l);
+    return Column(
+      key: ValueKey('training-exercise-$exerciseIndex'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _menu(context, current, remaining),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (info && !compact && !largeText && label.length <= 14)
+              SizedBox(width: IconButtonSize.compact.target),
+            Flexible(
+              child: DefaultTextStyle.merge(
+                textAlign: TextAlign.center,
+                child: HeadingSemantics.wrapping(
+                  label,
+                  level: 2,
+                  style: titleStyle,
+                ),
+              ),
+            ),
+            if (info)
+              AppIconButton(
+                key: ValueKey('training-exercise-info-$exerciseIndex'),
+                semanticLabel: l.trainingExerciseDemoFor(exercise.name),
+                tone: IconButtonTone.plain,
+                size: IconButtonSize.compact,
+                onTap: enabled ? onShowDemo : null,
+                child: const Icon(AppIcons.info, color: Puls.muted, size: 19),
+              ),
+          ],
+        ),
+        if (hint != null)
+          Text(
+            hint,
+            textAlign: TextAlign.center,
+            style: Puls.text(13, color: Puls.muted, weight: FontWeight.w500),
+          ),
+        if (notesOpen && exercise.notes.isNotEmpty) _notes(context),
+        const SizedBox(height: kSpace12),
+        if (known != null)
+          PlayerMotion(
+            key: ValueKey('training-exercise-demo-$exerciseIndex'),
+            move: known,
+            onShowDemo: enabled ? onShowDemo : null,
+            height: _stageHeight(context),
+            active: motionActive,
+            setNumber: count,
+            totalSets: exercise.sets,
+            restSeconds: pause,
+            onRestTap: rest,
+          )
+        else
+          PulsCadence(
+            setNumber: count,
+            totalSets: exercise.sets,
+            restSeconds: pause,
+            onRestTap: rest,
+          ),
+        if (exercise.isTimed)
+          PlayerInterval(
+            key: intervalKey,
+            session: session,
+            exercise: exercise,
+            onFinish: enabled && activeValid ? actions.complete : null,
+          ),
+        const SizedBox(height: kSpace8),
+        _row(context, current),
+        ?_progressionChip(context),
+        if (others.isNotEmpty) ...[
+          const SizedBox(height: kSpace24),
+          _setLog(context, others),
+        ],
+      ],
+    );
+  }
+
+  // At normal size, reserve the index, title, caption and editor plus
+  // enough room to reach the action above the bottom inset. On shorter
+  // screens keep the movement next to its interval and let the list scroll.
+  double _stageHeight(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final extra = (scale - 1).clamp(0, 1) * 114;
+    final clock = _exercise.isTimed ? 56.0 : 0.0;
+    // At accessibility sizes the input tiles stack and require scrolling.
+    // Use the area left by the caption for a legible figure. Keep enough
+    // room for the interval on starting or resuming a timed set.
+    final minHeight = scale > 1.3
+        ? (viewportHeight - 190).clamp(142.0, 248.0)
+        : 142.0;
+    final budget = viewportHeight - 318 - clock - extra;
+    // Keep the optional load field on the first screen when possible.
+    // Never trade the entire demonstration for it on short displays.
+    final load = move?.gear == ExerciseGear.bodyweight
+        ? (budget - 212).clamp(0.0, 52.0)
+        : 0.0;
+    return (budget - load).clamp(minHeight, 458.0);
+  }
+
+  Widget _menu(
+    BuildContext context,
+    TrainingSetReference current,
+    int remaining,
+  ) {
+    final l = context.l10n;
+    final exercise = _exercise;
+    final count = session.workout.exercises.length;
+    return Align(
+      child: PopupMenuButton<String>(
+        key: ValueKey('training-exercise-menu-$exerciseIndex'),
+        position: PopupMenuPosition.under,
+        tooltip: l.trainingTimerExerciseOptions(exercise.name),
+        enabled: enabled,
+        onSelected: (value) {
+          // A deadline can expire while the menu is on screen.
+          if (session.activeSet != current) return;
+          switch (value) {
+            case 'overview':
+              onOverview?.call();
+            case 'notes':
+              onToggleNotes();
+            case 'skip-set':
+              actions.skipSet();
+            case 'complete-remaining':
+              actions.completeRemaining();
+            case 'undo-previous':
+              actions.undo();
+            case 'skip-exercise':
+              actions.skipExercise();
+          }
+        },
+        itemBuilder: (context) => [
+          if (onOverview != null)
+            eatovaMenuItem(
+              key: const ValueKey('training-puls-overview'),
+              value: 'overview',
+              icon: AppIcons.notes,
+              label: l.trainingPulsSequence,
+            ),
+          if (session.lastCompleted case final previous?
+              when session.phase == TrainingSessionPhase.rest &&
+                  previous.exerciseIndex != exerciseIndex)
+            eatovaMenuItem(
+              key: const ValueKey('training-timer-undo-previous'),
+              value: 'undo-previous',
+              icon: AppIcons.undo,
+              label: l.trainingPlayerUndoPrevious,
+            ),
+          if (exercise.notes.isNotEmpty)
+            eatovaMenuItem(
+              key: ValueKey('training-exercise-notes-$exerciseIndex'),
+              value: 'notes',
+              icon: AppIcons.notes,
+              label: l.trainingTimerShowNotes,
+            ),
+          eatovaMenuItem(
+            key: const ValueKey('training-timer-skip-set'),
+            value: 'skip-set',
+            icon: AppIcons.skipNext,
+            label: l.trainingTimerNextSet,
+          ),
+          eatovaMenuItem(
+            key: const ValueKey('training-timer-complete-remaining'),
+            value: 'complete-remaining',
+            icon: AppIcons.doneAll,
+            label: l.trainingTimerCompleteRemaining(remaining),
+            enabled: activeValid,
+          ),
+          eatovaMenuItem(
+            key: const ValueKey('training-timer-skip-exercise'),
+            value: 'skip-exercise',
+            icon: AppIcons.redo,
+            label: l.trainingTimerSkipExercise,
+          ),
+        ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  l
+                      .trainingPulsStep(
+                        (exerciseIndex + 1).toString().padLeft(2, '0'),
+                        count.toString().padLeft(2, '0'),
+                      )
+                      .toUpperCase(),
+                  key: ValueKey('training-exercise-summary-$exerciseIndex'),
+                  semanticsLabel: l.trainingPlayerStep(
+                    exerciseIndex + 1,
+                    count,
+                  ),
+                  textAlign: TextAlign.center,
+                  style: Puls.text(
+                    11,
+                    color: Puls.mint,
+                    weight: FontWeight.w800,
+                    spacing: 1.2,
+                  ),
+                ),
+              ),
+              const SizedBox(width: kSpace4),
+              const Icon(AppIcons.expandMore, color: Puls.mint, size: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _notes(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+    child: Text(_exercise.notes, style: AppType.callout(context.t.ink2)),
+  );
+
+  Widget _setLog(BuildContext context, List<TrainingSetReference> sets) =>
+      PlayerSetLog(
+        timed: _exercise.isTimed,
+        hasHistory: sets.any((ref) => _lastTimeFor(ref.setIndex) != null),
+        children: [for (final ref in sets) _row(context, ref)],
+      );
+
+  Widget _entry(BuildContext context, List<TrainingSetReference> sets) {
     final l = context.l10n;
     final t = context.t;
     final exercise = _exercise;
-    final active = session.activeSet?.exerciseIndex == exerciseIndex;
-    final sets = [for (var s = 0; s < exercise.sets; s++) _ref(s)];
     final done = sets.every(
       (ref) => session.isCompleted(ref) || session.isSkipped(ref),
     );
@@ -86,153 +364,116 @@ class PlayerExerciseCard extends StatelessWidget {
             when session.isCompleted(ref))
           actual,
     ];
-    // The exercise just finished stays open through its rest, so its last
-    // set can still be corrected or undone.
+    // Keep the most recent row editable during the transition to another
+    // movement. After rest the completed exercise can be reopened on demand.
     final resting =
         session.phase == TrainingSessionPhase.rest &&
         session.exerciseIndex == exerciseIndex;
-    final showRows = active || expanded || resting;
-    final remaining = sets
-        .where((ref) => !session.isCompleted(ref) && !session.isSkipped(ref))
-        .length;
-
-    final header = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _IndexBadge(
-          number: exerciseIndex + 1,
-          active: active,
-          done: done && completed.isNotEmpty,
+    final controls = <Widget>[
+      if (exercise.notes.isNotEmpty)
+        AppIconButton(
+          key: ValueKey('training-exercise-notes-$exerciseIndex'),
+          icon: AppIcons.notes,
+          semanticLabel: l.trainingTimerShowNotes,
+          tone: notesOpen ? IconButtonTone.accent : IconButtonTone.plain,
+          selected: notesOpen,
+          target: 48,
+          onTap: onToggleNotes,
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              HeadingSemantics(
-                level: 2,
-                child: Text(exercise.name, style: AppType.section(t.ink)),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                done && !active
-                    ? doneSummary(exercise, completed, l)
-                    : planSummary(exercise, l),
-                key: ValueKey('training-exercise-summary-$exerciseIndex'),
-                style: AppType.subhead(t.ink2),
-              ),
-            ],
-          ),
+      if (done && !resting)
+        AppIconButton(
+          key: ValueKey('training-exercise-expand-$exerciseIndex'),
+          icon: expanded ? AppIcons.expandLess : AppIcons.expandMore,
+          semanticLabel: expanded
+              ? l.trainingTimerHideSets
+              : l.trainingTimerShowSets,
+          tone: IconButtonTone.plain,
+          target: 48,
+          onTap: onToggleExpanded,
         ),
-        // The card's actions: plain discs that show only under a finger;
-        // open notes keep the accent tint.
-        if (exercise.notes.isNotEmpty)
-          AppIconButton(
-            key: ValueKey('training-exercise-notes-$exerciseIndex'),
-            icon: AppIcons.notes,
-            semanticLabel: l.trainingTimerShowNotes,
-            tone: notesOpen ? IconButtonTone.accent : IconButtonTone.plain,
-            selected: notesOpen,
-            target: 48,
-            onTap: onToggleNotes,
-          ),
-        if (active)
-          TrainingMenuButton<String>(
-            key: ValueKey('training-exercise-menu-$exerciseIndex'),
-            semanticLabel: l.trainingTimerExerciseOptions(exercise.name),
-            enabled: enabled,
-            target: 48,
-            onSelected: (value) => switch (value) {
-              'skip-set' => actions.skipSet(),
-              'complete-remaining' => actions.completeRemaining(),
-              _ => actions.skipExercise(),
-            },
-            itemBuilder: (context) => [
-              eatovaMenuItem(
-                key: const ValueKey('training-timer-skip-set'),
-                value: 'skip-set',
-                icon: AppIcons.skipNext,
-                label: l.trainingTimerNextSet,
-              ),
-              eatovaMenuItem(
-                key: const ValueKey('training-timer-complete-remaining'),
-                value: 'complete-remaining',
-                icon: AppIcons.doneAll,
-                label: l.trainingTimerCompleteRemaining(remaining),
-                // As for ✓: the active row's invalid field would log its
-                // last valid value instead.
-                enabled: activeValid,
-              ),
-              eatovaMenuItem(
-                key: const ValueKey('training-timer-skip-exercise'),
-                value: 'skip-exercise',
-                icon: AppIcons.redo,
-                label: l.trainingTimerSkipExercise,
-              ),
-            ],
-          )
-        else if (done && !resting)
-          AppIconButton(
-            key: ValueKey('training-exercise-expand-$exerciseIndex'),
-            icon: expanded ? AppIcons.expandLess : AppIcons.expandMore,
-            semanticLabel: expanded
-                ? l.trainingTimerHideSets
-                : l.trainingTimerShowSets,
-            tone: IconButtonTone.plain,
-            target: 48,
-            onTap: onToggleExpanded,
-          ),
-      ],
-    );
-
-    return Container(
+    ];
+    final wrapControls =
+        controls.length > 1 &&
+        (MediaQuery.sizeOf(context).width < 362 ||
+            MediaQuery.textScalerOf(context).scale(16) > 22);
+    return Padding(
       key: ValueKey('training-exercise-$exerciseIndex'),
-      decoration: BoxDecoration(
-        color: t.surf,
-        borderRadius: BorderRadius.circular(rCard),
-        border: Border.all(color: active ? t.lineStrong : t.line),
+      padding: const EdgeInsets.symmetric(
+        vertical: kSpace12,
+        horizontal: kSpace4,
       ),
-      padding: const EdgeInsets.fromLTRB(14, 14, 10, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          header,
-          if (notesOpen && exercise.notes.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              exercise.notes,
-              style: AppType.ui(14, color: t.ink, height: 1.45),
-            ),
-          ],
-          if (active) ?_progressionChip(context),
-          if (active) _activeTimer(context),
-          if (showRows) ...[
-            const SizedBox(height: 12),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final compact =
-                    constraints.maxWidth < 340 ||
-                    MediaQuery.textScalerOf(context).scale(15) > 20;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+          Row(
+            children: [
+              if (move case final known? when onShowDemo != null)
+                _Preview(
+                  key: ValueKey('training-exercise-demo-$exerciseIndex'),
+                  move: known,
+                  label: l.trainingExerciseDemoFor(exercise.name),
+                  onTap: enabled ? onShowDemo : null,
+                  done: done && completed.isNotEmpty,
+                )
+              else
+                _IndexBadge(
+                  number: exerciseIndex + 1,
+                  done: done && completed.isNotEmpty,
+                ),
+              const SizedBox(width: kSpace12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _ColumnHeads(timed: exercise.isTimed, compact: compact),
-                    const SizedBox(height: 4),
-                    for (final ref in sets) ...[
-                      _row(ref, compact),
-                      const SizedBox(height: 4),
-                    ],
+                    HeadingSemantics.wrapping(
+                      exercise.name,
+                      level: 3,
+                      style: AppType.rowTitle(t.ink),
+                    ),
+                    const SizedBox(height: kSpace4),
+                    Text(
+                      done
+                          ? doneSummary(exercise, completed, l)
+                          : planSummary(exercise, l),
+                      key: ValueKey('training-exercise-summary-$exerciseIndex'),
+                      style: AppType.subhead(t.ink2),
+                    ),
                   ],
-                );
-              },
-            ),
+                ),
+              ),
+              if (!wrapControls) ...controls,
+            ],
+          ),
+          if (wrapControls)
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: controls),
+          if (notesOpen && exercise.notes.isNotEmpty) _notes(context),
+          if (expanded || resting) ...[
+            const SizedBox(height: kSpace12),
+            _setLog(context, sets),
           ],
         ],
       ),
     );
   }
 
-  Widget _row(TrainingSetReference ref, bool compact) {
+  String _timerLabel(
+    BuildContext context,
+    PlayerSetButtonKind kind,
+    bool gettingReady,
+  ) {
+    final l = context.l10n;
+    if (kind == PlayerSetButtonKind.start) {
+      final paused =
+          session.phase != TrainingSessionPhase.rest &&
+          session.remaining < session.phaseDuration;
+      return paused ? l.trainingTimerResume : l.trainingPlayerStartTimer;
+    }
+    return session.isRunning && !gettingReady
+        ? l.trainingTimerDoneEarly
+        : l.trainingPlayerComplete;
+  }
+
+  Widget _row(BuildContext context, TrainingSetReference ref) {
     final isActive = session.activeSet == ref;
     final state = session.isCompleted(ref)
         ? PlayerSetState.done
@@ -260,24 +501,32 @@ class PlayerExerciseCard extends StatelessWidget {
     // Done early does, so a double tap never logs a set that did not run.
     final gettingReady = isActive && session.getReadyRemaining > Duration.zero;
     return KeyedSubtree(
-      key: rowKey(ref),
+      key: ValueKey(ref),
       child: PlayerSetRow(
         reference: ref,
+        actionAnchor: isActive ? rowKey(ref) : null,
+        move: move,
+        restSeconds: restSeconds,
+        onRestTap: enabled && isActive ? onRestTap : null,
+        timerSeconds: exercise.durationSeconds,
+        onTimerChanged: enabled && isActive && session.canSetTimer
+            ? onTimerChanged
+            : null,
+        intervalAction: isActive && exercise.isTimed
+            ? _timerLabel(context, kind, gettingReady)
+            : null,
         exercise: exercise,
         state: state,
         reps: session.shownReps(ref),
         weightKg: session.shownWeight(ref),
         button: kind,
         actions: actions,
-        compact: compact,
         lastTime: _lastTimeFor(ref.setIndex),
         enabled: enabled,
         replaceRevision: isActive ? copyRevision : null,
         // A running rest lights its Skip; the ✓ waits in the accent tint.
         buttonLit: session.phase != TrainingSessionPhase.rest,
-        buttonEnabled:
-            !gettingReady &&
-            (kind != PlayerSetButtonKind.complete || activeValid),
+        buttonEnabled: !gettingReady && (!isActive || activeValid),
         onConfirmLegacy:
             enabled &&
                 state == PlayerSetState.done &&
@@ -328,97 +577,72 @@ class PlayerExerciseCard extends StatelessWidget {
 
   TrainingSetActual? _lastTimeFor(int setIndex) {
     for (final set in lastTime) {
-      if (set.reference.setIndex == setIndex) return set;
+      if (set.reference.setIndex != setIndex) continue;
+      // Timed sets only have a weight to copy. Their duration belongs to
+      // the plan and may have changed since that workout.
+      if (_exercise.isTimed && set.weightKg == null) return null;
+      return set;
     }
     return null;
   }
+}
 
-  /// The large countdown of an active timed set (spec A3).
-  Widget _activeTimer(BuildContext context) {
-    final exercise = _exercise;
-    if (!exercise.isTimed) return const SizedBox.shrink();
-    final l = context.l10n;
-    final t = context.t;
-    final inRest = session.phase == TrainingSessionPhase.rest;
-    final remaining = inRest
-        ? Duration(seconds: exercise.durationSeconds ?? 0)
-        : session.remaining;
-    final seconds = ceilSeconds(remaining);
-    final lead = inRest ? 0 : ceilSeconds(session.getReadyRemaining);
-    final running = !inRest && session.isRunning;
-    final status = lead > 0
-        ? l.trainingTimerGetReady(lead)
-        : running
-        ? l.trainingTimerRunning
-        : !inRest && seconds == 0
-        ? l.trainingTimerTapToFinish
-        : !inRest && seconds < (exercise.durationSeconds ?? 0)
-        ? l.trainingTimerPaused
-        : null;
-    return Padding(
-      padding: const EdgeInsets.only(top: 14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: t.forest,
-          borderRadius: BorderRadius.circular(rTile),
-        ),
-        child: Column(
-          children: [
-            Semantics(
-              key: const ValueKey('training-timer-readout'),
-              label: l.trainingTimerSecondsRemaining(seconds),
-              child: ExcludeSemantics(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    formatClock(seconds),
-                    textAlign: TextAlign.center,
-                    style: AppType.display(56, color: t.onForest, height: 1),
+/// An upcoming exercise can be studied without shifting the ledger cursor.
+class _Preview extends StatelessWidget {
+  const _Preview({
+    super.key,
+    required this.move,
+    required this.label,
+    required this.onTap,
+    required this.done,
+  });
+  final ExerciseMove move;
+  final String label;
+  final VoidCallback? onTap;
+  final bool done;
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: label,
+    button: true,
+    onTap: onTap,
+    excludeSemantics: true,
+    child: Material(
+      color: context.t.surf,
+      borderRadius: BorderRadius.circular(rControl),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          width: 62,
+          height: 58,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(3),
+                child: ExerciseIllustration(move: move),
+              ),
+              if (done)
+                Align(
+                  alignment: AlignmentDirectional.bottomEnd,
+                  child: Icon(
+                    AppIcons.checkCircle,
+                    size: 16,
+                    color: context.t.accentText,
                   ),
                 ),
-              ),
-            ),
-            if (status != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                status,
-                key: const ValueKey('training-timer-status'),
-                textAlign: TextAlign.center,
-                style: AppType.ui(
-                  14,
-                  weight: FontWeight.w600,
-                  color: t.onForest,
-                ),
-              ),
             ],
-            if (running && lead == 0) ...[
-              const SizedBox(height: 8),
-              // On the forest card: the link takes the card's own ink.
-              EatovaTextAction(
-                buttonKey: const ValueKey('training-timer-done-early'),
-                onTap: enabled && activeValid ? actions.complete : null,
-                icon: AppIcons.check,
-                label: l.trainingTimerDoneEarly,
-                color: t.onForest,
-              ),
-            ],
-          ],
+          ),
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _IndexBadge extends StatelessWidget {
-  const _IndexBadge({
-    required this.number,
-    required this.active,
-    required this.done,
-  });
+  const _IndexBadge({required this.number, required this.done});
 
   final int number;
-  final bool active;
   final bool done;
 
   @override
@@ -433,98 +657,25 @@ class _IndexBadge extends StatelessWidget {
         padding: const EdgeInsets.all(4),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: active
-              ? t.accentFill
-              : done
-              ? t.accentTint
-              : t.tile,
+          color: done ? t.accentTint : t.tile,
           shape: BoxShape.circle,
         ),
         // The digit in [StepNumber]'s display face, so the order reads in
         // the app's one number style; the fill carries the state.
-        child: done && !active
-            ? Icon(AppIcons.check, size: AppIconSize.button, color: t.accentText)
+        child: done
+            ? Icon(
+                AppIcons.check,
+                size: AppIconSize.button,
+                color: t.accentText,
+              )
             : FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
                   '$number',
                   maxLines: 1,
-                  style: AppType.display(
-                    32 * 0.46,
-                    color: active ? t.onAccentFill : t.ink2,
-                  ),
+                  style: AppType.display(32 * 0.46, color: t.ink2),
                 ),
               ),
-      ),
-    );
-  }
-}
-
-class _ColumnHeads extends StatelessWidget {
-  const _ColumnHeads({required this.timed, required this.compact});
-
-  final bool timed;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    final style = AppType.eyebrow(context.t.ink2);
-    Widget head(String text, {int flex = 1}) => Expanded(
-      flex: flex,
-      child: Text(
-        text.toUpperCase(),
-        textAlign: TextAlign.center,
-        style: style,
-      ),
-    );
-    final last = l.trainingTimerColumnLast;
-    final values = Row(
-      children: [
-        head(l.trainingTimerColumnWeight, flex: 5),
-        const SizedBox(width: 6),
-        head(
-          timed ? l.trainingTimerColumnTime : l.trainingTimerColumnReps,
-          flex: 4,
-        ),
-      ],
-    );
-    return ExcludeSemantics(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 28,
-              // "SATZ" with the eyebrow tracking is wider than the index
-              // column: centred over it, it may reach into the 6 px gutters
-              // on both sides and only shrinks past them, never breaking
-              // into "SAT / Z".
-              child: OverflowBox(
-                maxWidth: 40,
-                fit: OverflowBoxFit.deferToChild,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    l.trainingTimerColumnSet.toUpperCase(),
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    style: style,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            if (!compact) ...[
-              head(last, flex: 4),
-              const SizedBox(width: 6),
-              Expanded(flex: 9, child: values),
-            ] else
-              Expanded(child: values),
-            const SizedBox(width: 8),
-            const SizedBox(width: 56),
-          ],
-        ),
       ),
     );
   }

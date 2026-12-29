@@ -142,11 +142,12 @@ class _TrainingPlanEditorState extends State<_TrainingPlanEditor> {
       confirmKey: const ValueKey('training-discard-confirm'),
     );
     _closing = false;
-    if (mounted && discard) Navigator.pop(context, false);
+    if (mounted && discard) finishOwnRoute(context, false);
   }
 
   Future<void> _save() async {
     if (_busy) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final l10n = context.l10n;
     var valid = true;
     for (final value in _values) {
@@ -177,7 +178,6 @@ class _TrainingPlanEditorState extends State<_TrainingPlanEditor> {
       _busy = true;
       _error = null;
     });
-    FocusManager.instance.primaryFocus?.unfocus();
     try {
       final delivery = await widget.onSave(draft);
       if (!mounted) return;
@@ -186,7 +186,7 @@ class _TrainingPlanEditorState extends State<_TrainingPlanEditor> {
         widget.confirmationMessage?.call() ??
             deliveryHint(l10n.trainingPageSaved, delivery, l10n),
       );
-      Navigator.pop(context, true);
+      finishOwnRoute(context, true);
     } catch (_) {
       if (mounted) setState(() => _error = l10n.trainingPageSaveError);
     } finally {
@@ -201,11 +201,13 @@ class _TrainingPlanEditorState extends State<_TrainingPlanEditor> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxHeight < 400;
+        final scrollHeader = constraints.maxHeight < 280;
         final title = _editing
             ? (widget.initialDraft == null
                   ? l10n.trainingPageCreateTitle
                   : l10n.trainingPageEditTitle)
             : l10n.trainingPageReviewTitle;
+        final header = _header(context, title, compact: compact);
         return PopScope(
           canPop: !_busy && !_dirty,
           onPopInvokedWithResult: (didPop, _) {
@@ -220,9 +222,12 @@ class _TrainingPlanEditorState extends State<_TrainingPlanEditor> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const SheetHandle(),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 18, 18, 12),
-                  child: _header(context, title, compact: compact),
+                Visibility(
+                  visible: !scrollHeader,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 18, 12),
+                    child: header,
+                  ),
                 ),
                 Flexible(
                   child: SingleChildScrollView(
@@ -232,6 +237,7 @@ class _TrainingPlanEditorState extends State<_TrainingPlanEditor> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Visibility(visible: scrollHeader, child: header),
                         if (compact) ...[
                           HeadingSemantics(
                             level: 1,
@@ -261,34 +267,16 @@ class _TrainingPlanEditorState extends State<_TrainingPlanEditor> {
                     ),
                   ),
                 ),
-                SafeArea(
-                  top: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (_error != null)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: SignalNote(
-                              _error!,
-                              tone: t.danger,
-                              icon: AppIcons.error,
-                              boxed: true,
-                              liveRegion: true,
-                            ),
-                          ),
-                        PrimaryActionButton(
-                          key: const ValueKey('training-editor-save'),
-                          label: _busy
-                              ? l10n.trainingPageSaving
-                              : widget.submitLabel ?? l10n.trainingPageSave,
-                          busy: _busy,
-                          onTap: _busy ? null : _save,
-                        ),
-                      ],
-                    ),
+                // A failed save can add several lines while the keyboard
+                // is open. Keep Save and a field in reach at the same time.
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: constraints.maxHeight * 0.45,
+                  ),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    reverse: true,
+                    child: _footer(context),
                   ),
                 ),
               ],
@@ -296,6 +284,41 @@ class _TrainingPlanEditorState extends State<_TrainingPlanEditor> {
           ),
         );
       },
+    );
+  }
+
+  Widget _footer(BuildContext context) {
+    final t = context.t;
+    final l10n = context.l10n;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: SignalNote(
+                  _error!,
+                  tone: t.danger,
+                  icon: AppIcons.error,
+                  boxed: true,
+                  liveRegion: true,
+                ),
+              ),
+            PrimaryActionButton(
+              key: const ValueKey('training-editor-save'),
+              label: _busy
+                  ? l10n.trainingPageSaving
+                  : widget.submitLabel ?? l10n.trainingPageSave,
+              busy: _busy,
+              onTap: _busy ? null : _save,
+            ),
+          ],
+        ),
+      ),
     );
   }
 

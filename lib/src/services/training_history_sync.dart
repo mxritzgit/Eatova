@@ -81,7 +81,9 @@ class TrainingHistorySync {
     // A row deleted between manifest and fetch is simply absent.
     return List.unmodifiable([
       for (final row in manifest)
-        if (fetched[row.id] ?? cached[row.id] case final entry?) entry,
+        if ((reusable(row) ? cached[row.id] : fetched[row.id])
+            case final entry?)
+          entry,
     ]);
   }
 

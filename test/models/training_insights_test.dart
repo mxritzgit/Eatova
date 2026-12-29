@@ -234,8 +234,8 @@ void main() {
         'plank',
       ]);
       expect(next.exercises.every((e) => e.lastTopSet == null), isTrue);
-      // 4x8 reps (96 s + 3x90 s) + 3x8 (72 s + 2x90 s) + 2x45 s (+30 s).
-      expect(next.estimatedMinutes, 12);
+      // 4x8 reps (96 s + 4x90 s) + 3x8 (72 s + 3x90 s) + 2x45 s (+30 s).
+      expect(next.estimatedMinutes, 15);
     });
 
     test('rotates after the last session of this plan and wraps', () {
@@ -846,6 +846,14 @@ void main() {
             ('after the typo', [(6, 60, 8), (4, 800, 8), (2, 62.5, 8)], up, 65),
             ('no weight last time', [(4, 60, 8), (2, null, 8)], up, 62.5),
             ('bodyweight', [(2, null, 10)], up, 11),
+            (
+              'ease off the achieved reps, even far below the target',
+              [(6, null, 5), (4, null, 5), (2, null, 5)],
+              TrainingProgressionKind.lighter,
+              4,
+            ),
+            ('cannot ease off one rep', [(15, null, 1)], null, null),
+            ('cannot exceed the rep limit', [(2, null, 1000)], null, null),
           ]) {
         final history = [
           for (final (days, kg, reps) in sessions)

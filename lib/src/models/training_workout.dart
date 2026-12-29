@@ -28,10 +28,16 @@ final class TrainingWorkout {
   final String description;
   final List<TrainingExercise> exercises;
 
-  int get estimatedDurationSeconds => exercises.fold(
-    0,
-    (seconds, exercise) => seconds + exercise.estimatedDurationSeconds,
-  );
+  /// As in the player, each exercise's final set also gets a rest unless
+  /// it ends the whole workout.
+  int get estimatedDurationSeconds {
+    var seconds = 0;
+    for (final (index, exercise) in exercises.indexed) {
+      seconds += exercise.estimatedDurationSeconds;
+      if (index < exercises.length - 1) seconds += exercise.restSeconds;
+    }
+    return seconds;
+  }
 
   int get totalSets =>
       exercises.fold(0, (sets, exercise) => sets + exercise.sets);

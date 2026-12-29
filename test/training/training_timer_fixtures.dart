@@ -10,7 +10,7 @@ TrainingPlan timerPlan({
     title: 'Strength & focus',
     workouts: [
       TrainingWorkout(
-        title: 'Full body',
+        title: longText ? List.filled(23, 'WWWW').join(' ') : 'Full body',
         exercises: [
           TrainingExercise(
             name: longText

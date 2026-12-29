@@ -4,10 +4,12 @@ import '../../../l10n/l10n.dart';
 import '../../../models/training_plan.dart';
 import '../../../models/training_session.dart';
 import '../../../theme/app_tokens.dart';
+import '../../../training/exercise_catalog.dart';
 import '../../../widgets/common/motion.dart';
 import '../../../widgets/design/design.dart';
 import '../training_actual_fields.dart';
 import 'player_format.dart';
+import 'puls.dart';
 
 /// What a list row or card may ask the player to do.
 final class PlayerActions {
@@ -54,8 +56,111 @@ enum PlayerSetState { done, active, upcoming, skipped }
 /// The trailing control of a row; ≥ 56 dp on the active row (spec A3).
 enum PlayerSetButtonKind { complete, start, undo, done, locked, skipped }
 
-/// One set: `#  ·  last time  ·  kg  ·  reps  ·  ✓`. Completed and active
-/// rows edit their values in place; upcoming rows show their prefill.
+/// A shared grid keeps the labels, editable values and previews aligned.
+/// Empty history gives the two inputs all the available width.
+class PlayerSetLog extends StatelessWidget {
+  const PlayerSetLog({
+    super.key,
+    required this.timed,
+    required this.hasHistory,
+    required this.children,
+  });
+
+  final bool timed;
+  final bool hasHistory;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      // Reserve space for the index, action and gaps. Move history below
+      // the fields when the three value columns would be too narrow.
+      final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+      final inline =
+          hasHistory &&
+          constraints.maxWidth >= 124 + 192 * (scale < 1 ? 1 : scale);
+      final l = context.l10n;
+      Widget label(String text) => FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          text,
+          maxLines: 1,
+          style: AppType.ui(13, weight: FontWeight.w600, color: context.t.ink2),
+        ),
+      );
+      return _LogLayout(
+        inlineHistory: inline,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ExcludeSemantics(
+              child: _SetColumns(
+                number: label(l.trainingTimerColumnSet),
+                last: inline ? label(l.trainingTimerColumnLast) : null,
+                weight: label(l.trainingTimerColumnWeight),
+                work: label(
+                  timed ? l.trainingTimerColumnTime : l.trainingTimerColumnReps,
+                ),
+                action: const SizedBox.shrink(),
+              ),
+            ),
+            const SizedBox(height: 4),
+            ...children,
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class _LogLayout extends InheritedWidget {
+  const _LogLayout({required this.inlineHistory, required super.child});
+
+  final bool inlineHistory;
+
+  @override
+  bool updateShouldNotify(_LogLayout oldWidget) =>
+      inlineHistory != oldWidget.inlineHistory;
+}
+
+class _SetColumns extends StatelessWidget {
+  const _SetColumns({
+    required this.number,
+    required this.last,
+    required this.weight,
+    required this.work,
+    required this.action,
+  });
+
+  final Widget number;
+  final Widget? last;
+  final Widget weight;
+  final Widget work;
+  final Widget action;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    child: Row(
+      children: [
+        SizedBox(width: 32, child: number),
+        const SizedBox(width: 6),
+        if (last case final history?) ...[
+          Expanded(flex: 6, child: history),
+          const SizedBox(width: 6),
+        ],
+        // Keep focused editors mounted when the history column moves.
+        Expanded(key: const ValueKey('weight'), flex: 5, child: weight),
+        const SizedBox(width: 6),
+        Expanded(key: const ValueKey('work'), flex: 4, child: work),
+        const SizedBox(width: 6),
+        SizedBox(width: 56, child: Center(child: action)),
+      ],
+    ),
+  );
+}
+
+/// Completed and active sets edit in place. Upcoming sets show the prefill.
 class PlayerSetRow extends StatelessWidget {
   const PlayerSetRow({
     super.key,
@@ -66,7 +171,13 @@ class PlayerSetRow extends StatelessWidget {
     required this.weightKg,
     required this.button,
     required this.actions,
-    required this.compact,
+    this.move,
+    this.restSeconds,
+    this.onRestTap,
+    this.timerSeconds,
+    this.onTimerChanged,
+    this.actionAnchor,
+    this.intervalAction,
     this.lastTime,
     this.enabled = true,
     this.buttonEnabled = true,
@@ -82,7 +193,13 @@ class PlayerSetRow extends StatelessWidget {
   final double? weightKg;
   final PlayerSetButtonKind button;
   final PlayerActions actions;
-  final bool compact;
+  final ExerciseMove? move;
+  final int? restSeconds;
+  final VoidCallback? onRestTap;
+  final int? timerSeconds;
+  final ValueChanged<int>? onTimerChanged;
+  final Key? actionAnchor;
+  final String? intervalAction;
   final TrainingSetActual? lastTime;
   final bool enabled;
   final bool buttonEnabled;
@@ -108,19 +225,46 @@ class PlayerSetRow extends StatelessWidget {
     final active = state == PlayerSetState.active;
     final editable = enabled && (active || state == PlayerSetState.done);
 
-    Widget cell(Widget child, {int flex = 1}) =>
-        Expanded(flex: flex, child: child);
+    final layout = context.dependOnInheritedWidgetOfExactType<_LogLayout>();
+    final inlineHistory = layout?.inlineHistory ?? false;
+    final bodyweight = move?.gear == ExerciseGear.bodyweight;
+    final perHand =
+        move?.gear == ExerciseGear.dumbbells &&
+        move != ExerciseMove.gobletSquat &&
+        move != ExerciseMove.tricepsExtension;
+    TrainingStepperBuilder stepper(String cell, String label) =>
+        (field, focused, valid, decrease, increase) => _PulsTile(
+          label: label,
+          optional: cell == 'weight' && bodyweight,
+          unit: cell == 'weight' ? l.commonUnitKg : null,
+          decreaseKey: ValueKey('training-set-$cell-minus-$_id'),
+          increaseKey: ValueKey('training-set-$cell-plus-$_id'),
+          onDecrease: decrease,
+          onIncrease: increase,
+          focused: focused,
+          valid: valid,
+          child: field,
+        );
 
-    Widget valueText(String text) => SizedBox(
+    Widget valueText(String text, String column) => SizedBox(
       height: 48,
       child: Center(
-        child: Text(
-          text,
-          textAlign: TextAlign.center,
-          style: AppType.ui(
-            15,
-            weight: FontWeight.w600,
-            color: state == PlayerSetState.skipped ? t.ink3 : t.ink2,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            text,
+            semanticsLabel: '$column $text',
+            maxLines: 1,
+            style: AppType.ui(
+              active ? 25 : 15,
+              weight: FontWeight.w600,
+              color: active
+                  ? t.ink
+                  : state == PlayerSetState.done
+                  ? t.ink2
+                  : t.ink3,
+              tabular: true,
+            ),
           ),
         ),
       ),
@@ -128,11 +272,12 @@ class PlayerSetRow extends StatelessWidget {
 
     Widget weightCell() {
       if (state == PlayerSetState.skipped) {
-        return valueText('–');
+        return valueText('–', l.trainingTimerColumnWeight);
       }
-      if (!editable) {
+      if (!editable && !active) {
         return valueText(
           weightKg == null ? '–' : formatTrainingWeight(weightKg!, l),
+          l.trainingTimerColumnWeight,
         );
       }
       return TrainingSetValueField(
@@ -140,6 +285,12 @@ class PlayerSetRow extends StatelessWidget {
         fieldKey: ValueKey('training-set-weight-$_id'),
         value: weightKg,
         decimal: true,
+        stepperBuilder: active
+            ? stepper(
+                'weight',
+                perHand ? l.trainingPulsPerDumbbell : l.trainingPulsWeight,
+              )
+            : null,
         muted: active,
         enabled: enabled,
         replaceRevision: replaceRevision,
@@ -157,23 +308,26 @@ class PlayerSetRow extends StatelessWidget {
     }
 
     Widget repsCell() {
-      if (onConfirmLegacy != null) {
-        return EatovaTextAction(
-          buttonKey: ValueKey('training-set-confirm-$_id'),
-          onTap: onConfirmLegacy,
-          label: l.trainingActualConfirmLegacyTimed,
+      if (exercise.isTimed) {
+        return valueText(
+          formatClock(exercise.durationSeconds ?? 0),
+          l.trainingTimerColumnTime,
         );
       }
-      if (exercise.isTimed) {
-        return valueText(formatClock(exercise.durationSeconds ?? 0));
+      if (state == PlayerSetState.skipped) {
+        return valueText('–', l.trainingTimerColumnReps);
       }
-      if (state == PlayerSetState.skipped) return valueText('–');
-      if (!editable) return valueText('${reps ?? exercise.reps}');
+      if (!editable && !active) {
+        return valueText('${reps ?? exercise.reps}', l.trainingTimerColumnReps);
+      }
       return TrainingSetValueField(
         key: ValueKey('training-set-reps-cell-$_id'),
         fieldKey: ValueKey('training-set-reps-$_id'),
         value: reps,
         decimal: false,
+        stepperBuilder: active
+            ? stepper('reps', l.trainingPageRepetitions)
+            : null,
         muted: active,
         enabled: enabled,
         replaceRevision: replaceRevision,
@@ -190,104 +344,304 @@ class PlayerSetRow extends StatelessWidget {
       );
     }
 
-    // Aligned under the "SET" head, so the column keeps its width: at large
-    // text a two-digit number shrinks to fit instead of breaking into "1 / 0".
-    final number = SizedBox(
-      width: 28,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text(
-          '$_number',
-          textAlign: TextAlign.center,
-          maxLines: 1,
-          style: AppType.ui(
-            15,
-            weight: FontWeight.w800,
-            color: active ? t.accentText : t.ink2,
+    Widget timerTile() {
+      final seconds = timerSeconds ?? exercise.durationSeconds!;
+      final ready =
+          button == PlayerSetButtonKind.start &&
+          intervalAction != l.trainingTimerResume;
+      final adjust = enabled && ready ? onTimerChanged : null;
+      const min = TrainingLimits.durationSecondsMin;
+      const max = TrainingLimits.durationSecondsMax;
+      return _PulsTile(
+        label: l.trainingLogSeconds,
+        decreaseKey: ValueKey('training-set-time-minus-$_id'),
+        increaseKey: ValueKey('training-set-time-plus-$_id'),
+        onDecrease: adjust == null || seconds <= min
+            ? null
+            : () => adjust((seconds - 5).clamp(min, max)),
+        onIncrease: adjust == null || seconds >= max
+            ? null
+            : () => adjust((seconds + 5).clamp(min, max)),
+        child: KeyedSubtree(
+          key: ValueKey('training-set-time-$_id'),
+          child: valueText('$seconds', l.trainingLogSeconds),
+        ),
+      );
+    }
+
+    Widget restTile() {
+      final seconds = restSeconds ?? exercise.restSeconds;
+      final tap = enabled ? onRestTap : null;
+      return Semantics(
+        key: ValueKey('training-set-rest-$_id'),
+        button: true,
+        enabled: tap != null,
+        label:
+            '${l.trainingPulsEditRest}, ${l.trainingHistorySetSecondsLabel(seconds)}',
+        excludeSemantics: true,
+        onTap: tap,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: tap,
+            borderRadius: BorderRadius.circular(21),
+            focusColor: t.accentTintStrong,
+            child: _PulsTile(
+              label: l.trainingPulsSetRest,
+              child: valueText(
+                l.trainingPulsRest(seconds),
+                l.trainingPulsSetRest,
+              ),
+            ),
           ),
+        ),
+      );
+    }
+
+    final number = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        '$_number',
+        maxLines: 1,
+        style: AppType.ui(
+          15,
+          weight: FontWeight.w600,
+          color: t.ink2,
+          tabular: true,
         ),
       ),
     );
-
     final last = _LastTimeCell(
       id: _id,
       exercise: exercise,
       lastTime: lastTime,
+      inline: inlineHistory,
       onCopy: active && enabled && lastTime != null
           ? () => actions.copyLast(lastTime!)
           : null,
     );
-
-    final trailing = SizedBox(
-      width: 56,
-      child: Center(
-        child: PlayerSetButton(
-          key: ValueKey('training-set-check-$_id'),
-          kind: button,
-          setNumber: _number,
-          large: active,
-          lit: buttonLit,
-          onPressed: !enabled || !buttonEnabled
-              ? null
-              : switch (button) {
-                  PlayerSetButtonKind.complete => actions.complete,
-                  PlayerSetButtonKind.start => actions.start,
-                  PlayerSetButtonKind.undo => actions.undo,
-                  _ => null,
-                },
-        ),
-      ),
+    final trailing = PlayerSetButton(
+      key: ValueKey('training-set-check-$_id'),
+      kind: button,
+      setNumber: _number,
+      large: active,
+      lit: buttonLit,
+      label: button == PlayerSetButtonKind.start || exercise.sets == 1
+          ? intervalAction
+          : null,
+      onPressed: !enabled || !buttonEnabled
+          ? null
+          : switch (button) {
+              PlayerSetButtonKind.complete => actions.complete,
+              PlayerSetButtonKind.start => actions.start,
+              PlayerSetButtonKind.undo => actions.undo,
+              _ => null,
+            },
     );
 
-    final values = Row(
-      children: [
-        cell(weightCell(), flex: 5),
-        const SizedBox(width: 6),
-        cell(repsCell(), flex: 4),
-      ],
-    );
+    if (active) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LayoutBuilder(
+            builder: (context, box) {
+              final large = MediaQuery.textScalerOf(context).scale(14) > 19;
+              final stack = box.maxWidth < 280 || (large && box.maxWidth < 420);
+              final width = stack
+                  ? box.maxWidth
+                  : (box.maxWidth - kSpace12) / 2;
+              // Wrapping rather than swapping subtrees preserves keyboard focus.
+              return Wrap(
+                spacing: kSpace12,
+                runSpacing: kSpace8,
+                children: [
+                  SizedBox(
+                    width: width,
+                    child: exercise.isTimed ? timerTile() : repsCell(),
+                  ),
+                  SizedBox(
+                    width: width,
+                    child: bodyweight ? restTile() : weightCell(),
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: kSpace16),
+          KeyedSubtree(key: actionAnchor, child: trailing),
+          if (bodyweight) ...[const SizedBox(height: kSpace16), weightCell()],
+          if (lastTime != null) last,
+        ],
+      );
+    }
 
-    final row = compact
-        ? Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              number,
-              const SizedBox(width: 6),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    values,
-                    if (lastTime != null) ...[const SizedBox(height: 4), last],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              trailing,
-            ],
-          )
-        : Row(
-            children: [
-              number,
-              const SizedBox(width: 6),
-              cell(last, flex: 4),
-              const SizedBox(width: 6),
-              Expanded(flex: 9, child: values),
-              const SizedBox(width: 8),
-              trailing,
-            ],
-          );
-
-    return AnimatedContainer(
-      duration: motionDuration(context, const Duration(milliseconds: 160)),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: active ? t.accentTint : null,
-        borderRadius: BorderRadius.circular(rControl),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SetColumns(
+            number: number,
+            last: inlineHistory ? last : null,
+            weight: weightCell(),
+            work: repsCell(),
+            action: trailing,
+          ),
+          if (!inlineHistory && lastTime != null) last,
+          if (onConfirmLegacy != null)
+            EatovaTextAction(
+              buttonKey: ValueKey('training-set-confirm-$_id'),
+              onTap: onConfirmLegacy,
+              label: l.trainingActualConfirmLegacyTimed,
+            ),
+        ],
       ),
-      child: row,
     );
   }
+}
+
+/// Number and unit share a tile. When space is tight the unit moves up
+/// to the label instead of narrowing the editable field.
+class _PulsTile extends StatelessWidget {
+  const _PulsTile({
+    required this.label,
+    required this.child,
+    this.focused = false,
+    this.valid = true,
+    this.optional = false,
+    this.unit,
+    this.decreaseKey,
+    this.increaseKey,
+    this.onDecrease,
+    this.onIncrease,
+  });
+
+  final String label;
+  final Widget child;
+  final bool focused;
+  final bool valid;
+  final bool optional;
+  final String? unit;
+  final Key? decreaseKey;
+  final Key? increaseKey;
+  final VoidCallback? onDecrease;
+  final VoidCallback? onIncrease;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final l = context.l10n;
+      final t = context.t;
+      // Scaffold consumes the IME inset when it resizes the player body.
+      final compact = View.of(context).viewInsets.bottom > 0;
+      final inlineUnit =
+          unit != null &&
+          box.maxWidth >= 161 &&
+          MediaQuery.textScalerOf(context).scale(14) <= 17;
+      final name = unit == null || inlineUnit ? label : '$label ($unit)';
+      final title = optional ? '$name · ${l.trainingActualOptional}' : name;
+      final horizontal =
+          optional &&
+          box.maxWidth >= 280 &&
+          MediaQuery.textScalerOf(context).scale(14) <= 18;
+      Widget step({required bool up}) {
+        final tap = up ? onIncrease : onDecrease;
+        return AppIconButton(
+          key: up ? increaseKey : decreaseKey,
+          size: IconButtonSize.compact,
+          semanticLabel: '$title, ${up ? l.commonIncrease : l.commonDecrease}',
+          onTap: tap,
+          tone: IconButtonTone.plain,
+          haptic: true,
+          child: Icon(
+            up ? AppIcons.add : AppIcons.remove,
+            color: tap == null ? Puls.mint.withValues(alpha: .38) : Puls.mint,
+            size: 19,
+          ),
+        );
+      }
+
+      return AnimatedContainer(
+        duration: motionDuration(context, kMotionPressOut),
+        curve: kMotionCurve,
+        constraints: BoxConstraints(
+          minHeight: horizontal
+              ? 52
+              : compact
+              ? 73
+              : 92,
+        ),
+        padding: horizontal
+            ? EdgeInsets.zero
+            : EdgeInsets.only(top: compact ? 5 : 10, bottom: compact ? 1 : 6),
+        decoration: BoxDecoration(
+          color: !valid
+              ? t.fieldError
+              : focused
+              ? Puls.mint.withValues(alpha: .12)
+              : Puls.soft,
+          borderRadius: BorderRadius.circular(21),
+          border: Border.all(color: !valid ? t.danger : Puls.line),
+        ),
+        child: Flex(
+          direction: horizontal ? Axis.horizontal : Axis.vertical,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: horizontal ? box.maxWidth * .42 : null,
+              child: ExcludeSemantics(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      style: Puls.text(
+                        13,
+                        weight: FontWeight.w600,
+                        color: Puls.muted,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: horizontal ? box.maxWidth * .58 - 2 : null,
+              child: Row(
+                children: [
+                  if (decreaseKey != null) step(up: false),
+                  Expanded(
+                    child: DefaultTextStyle(
+                      style: Puls.text(
+                        28,
+                        weight: FontWeight.w700,
+                        height: 1.12,
+                      ),
+                      child: child,
+                    ),
+                  ),
+                  if (inlineUnit)
+                    ExcludeSemantics(
+                      child: Text(
+                        unit!,
+                        style: Puls.text(
+                          13,
+                          weight: FontWeight.w500,
+                          color: Puls.muted,
+                        ),
+                      ),
+                    ),
+                  if (increaseKey != null) step(up: true),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 class _LastTimeCell extends StatelessWidget {
@@ -295,12 +649,14 @@ class _LastTimeCell extends StatelessWidget {
     required this.id,
     required this.exercise,
     required this.lastTime,
+    required this.inline,
     required this.onCopy,
   });
 
   final String id;
   final TrainingExercise exercise;
   final TrainingSetActual? lastTime;
+  final bool inline;
   final VoidCallback? onCopy;
 
   @override
@@ -309,17 +665,34 @@ class _LastTimeCell extends StatelessWidget {
     final t = context.t;
     final set = lastTime;
     final text = set == null ? '–' : lastTimeValue(set, exercise, l);
-    final label = Text(
-      text,
-      textAlign: TextAlign.center,
-      style: AppType.ui(13, weight: FontWeight.w600, color: t.ink2),
+    final label = Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: kSpace4,
+      children: [
+        if (onCopy != null)
+          Icon(AppIcons.copy, size: AppIconSize.meta, color: t.accentText),
+        if (!inline)
+          Text(l.trainingTimerColumnLast, style: AppType.ui(13, color: t.ink2)),
+        Text(
+          text,
+          textAlign: TextAlign.center,
+          style: AppType.ui(
+            13,
+            weight: onCopy == null ? FontWeight.w500 : FontWeight.w700,
+            color: onCopy == null ? t.ink2 : t.accentText,
+            tabular: true,
+          ),
+        ),
+      ],
     );
     if (onCopy == null) {
-      return ExcludeSemantics(
-        excluding: set == null,
+      return Semantics(
+        excludeSemantics: true,
+        label: set == null ? null : '${l.trainingTimerColumnLast} $text',
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 24),
-          child: Center(child: label),
+          child: label,
         ),
       );
     }
@@ -328,26 +701,27 @@ class _LastTimeCell extends StatelessWidget {
       label: l.trainingTimerCopyLast(text),
       excludeSemantics: true,
       onTap: onCopy,
-      child: InkWell(
-        key: ValueKey('training-set-last-$id'),
-        onTap: onCopy,
-        borderRadius: BorderRadius.circular(rChip),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 48),
-          child: Center(child: label),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: ValueKey('training-set-last-$id'),
+          onTap: onCopy,
+          borderRadius: BorderRadius.circular(rControl),
+          focusColor: t.accentTintStrong,
+          highlightColor: t.accentTint,
+          splashFactory: NoSplash.splashFactory,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: label,
+          ),
         ),
       ),
     );
   }
 }
 
-/// ✓ / ▶ of a row, in the app's icon-button family (spec A1: sequential
-/// order this round). The active set's ✓ is the view's one lit action, a
-/// large disc (56 dp) that waits in the "not yet" tint during the get-ready
-/// and in the accent tint while a rest runs (Skip in the rest bar is lit);
-/// the most recent done set undoes in the accent tint; upcoming sets show a
-/// visibly disabled ✓. Done and skipped sets are marks, not buttons: the
-/// same 44 px disc without the dimming.
+/// Only the active set and the most recently completed set accept taps.
+/// A running rest gives primary emphasis to Skip in the rest bar.
 class PlayerSetButton extends StatelessWidget {
   const PlayerSetButton({
     super.key,
@@ -355,6 +729,7 @@ class PlayerSetButton extends StatelessWidget {
     required this.setNumber,
     required this.large,
     required this.onPressed,
+    this.label,
     this.lit = true,
   });
 
@@ -362,6 +737,7 @@ class PlayerSetButton extends StatelessWidget {
   final int setNumber;
   final bool large;
   final VoidCallback? onPressed;
+  final String? label;
 
   /// False while another action of the view carries the light (a rest).
   final bool lit;
@@ -370,26 +746,46 @@ class PlayerSetButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final t = context.t;
-    final size = large ? IconButtonSize.large : IconButtonSize.regular;
+    final size = large ? IconButtonSize.large : IconButtonSize.compact;
     final target = large ? null : 48.0;
     switch (kind) {
       case PlayerSetButtonKind.complete:
       case PlayerSetButtonKind.start:
-        return AppIconButton(
-          icon: kind == PlayerSetButtonKind.start
-              ? AppIcons.playArrow
-              : AppIcons.check,
-          semanticLabel: kind == PlayerSetButtonKind.start
-              ? l.trainingTimerStartSetLabel(setNumber)
-              : l.trainingTimerCompleteSetLabel(setNumber),
-          tone: lit ? IconButtonTone.primary : IconButtonTone.accent,
-          size: size,
-          target: target,
-          onTap: onPressed,
+        final start = kind == PlayerSetButtonKind.start;
+        final text =
+            label ?? (start ? l.trainingPlayerStartTimer : l.trainingPulsDone);
+        final action = start ? AppIcons.playArrow : AppIcons.check;
+        // The rest strip and keyboard can leave just one control row visible.
+        final keyboard = View.of(context).viewInsets.bottom > 0;
+        final caption = Text(
+          text,
+          textAlign: TextAlign.center,
+          semanticsLabel: !start
+              ? l.trainingTimerCompleteSetLabel(setNumber)
+              : text == l.trainingTimerResume
+              ? l.trainingTimerResume
+              : l.trainingTimerStartSetLabel(setNumber),
+        );
+        return FilledButton.icon(
+          onPressed: onPressed,
+          icon: Icon(action, size: 22),
+          label: keyboard
+              ? FittedBox(fit: BoxFit.scaleDown, child: caption)
+              : caption,
+          style: FilledButton.styleFrom(
+            backgroundColor: lit ? Puls.mint : Puls.soft,
+            foregroundColor: lit ? Puls.onMint : Puls.mint,
+            disabledBackgroundColor: Puls.soft,
+            disabledForegroundColor: Puls.muted.withValues(alpha: .6),
+            minimumSize: const Size(0, 57),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            shape: const StadiumBorder(),
+            textStyle: Puls.text(17, weight: FontWeight.w700, height: 1.15),
+          ),
         );
       case PlayerSetButtonKind.undo:
         return AppIconButton(
-          icon: AppIcons.check,
+          icon: AppIcons.undo,
           semanticLabel: l.trainingTimerUndoSetLabel(setNumber),
           tone: IconButtonTone.accent,
           size: size,
@@ -400,6 +796,7 @@ class PlayerSetButton extends StatelessWidget {
         return AppIconButton(
           icon: AppIcons.check,
           semanticLabel: l.trainingTimerSetLocked(setNumber),
+          tone: IconButtonTone.plain,
           size: size,
           target: target,
           onTap: null,
@@ -416,20 +813,10 @@ class PlayerSetButton extends StatelessWidget {
           excludeSemantics: true,
           child: SizedBox.square(
             dimension: target ?? size.target,
-            child: Center(
-              child: Container(
-                width: size.disc,
-                height: size.disc,
-                decoration: BoxDecoration(
-                  color: done ? t.accentTint : t.tile,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  done ? AppIcons.check : AppIcons.remove,
-                  size: size.glyph,
-                  color: done ? t.accentText : t.ink3,
-                ),
-              ),
+            child: Icon(
+              done ? AppIcons.check : AppIcons.remove,
+              size: AppIconSize.standard,
+              color: done ? t.accentText : t.ink3,
             ),
           ),
         );

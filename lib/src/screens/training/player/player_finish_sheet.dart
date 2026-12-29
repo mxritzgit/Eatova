@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -7,6 +8,8 @@ import '../../../models/training_plan.dart';
 import '../../../theme/app_tokens.dart';
 import '../../../widgets/design/design.dart';
 import '../training_overview_widgets.dart' show TrainingRecordList;
+import 'player_header.dart' show PlayerElapsed, PlayerSetProgress;
+import 'puls.dart';
 
 enum PlayerFinishChoice {
   /// Save the completed sets; open sets count as skipped.
@@ -32,6 +35,8 @@ enum PlayerFinishChoice {
 /// only add to them.
 Future<PlayerFinishChoice?> showPlayerFinishSheet(
   BuildContext context, {
+  String? workoutTitle,
+  required ValueListenable<int?> elapsed,
   required int completed,
   required int skipped,
   required int open,
@@ -44,6 +49,8 @@ Future<PlayerFinishChoice?> showPlayerFinishSheet(
 }) => showEatovaSheet<PlayerFinishChoice>(
   context,
   _FinishSheet(
+    workoutTitle: workoutTitle,
+    elapsed: elapsed,
     completed: completed,
     skipped: skipped,
     open: open,
@@ -58,6 +65,8 @@ Future<PlayerFinishChoice?> showPlayerFinishSheet(
 
 class _FinishSheet extends StatelessWidget {
   const _FinishSheet({
+    this.workoutTitle,
+    required this.elapsed,
     required this.completed,
     required this.skipped,
     required this.open,
@@ -69,6 +78,8 @@ class _FinishSheet extends StatelessWidget {
     required this.records,
   });
 
+  final String? workoutTitle;
+  final ValueListenable<int?> elapsed;
   final int completed;
   final int skipped;
   final int open;
@@ -83,6 +94,7 @@ class _FinishSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final t = context.t;
+    final nothing = completed == 0;
     void choose(PlayerFinishChoice choice) => Navigator.of(context).pop(choice);
 
     Widget secondary(
@@ -96,18 +108,17 @@ class _FinishSheet extends StatelessWidget {
       onTap: enabled ? () => choose(choice) : null,
       tone: switch (choice) {
         PlayerFinishChoice.discard => SoftPillTone.danger,
-        PlayerFinishChoice.logRest => SoftPillTone.accent,
+        PlayerFinishChoice.keepTraining when !nothing => SoftPillTone.quiet,
         _ => SoftPillTone.neutral,
       },
       expand: true,
     );
 
-    final nothing = completed == 0;
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
         key: const ValueKey('training-finish-sheet'),
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        padding: const EdgeInsets.fromLTRB(22, 0, 22, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -115,19 +126,33 @@ class _FinishSheet extends StatelessWidget {
               level: 1,
               child: Text(
                 l.trainingTimerFinish,
-                style: AppType.display(22, color: t.ink),
+                style: Puls.text(
+                  26,
+                  weight: FontWeight.w700,
+                  spacing: -1,
+                  height: 1.18,
+                ),
               ),
             ),
-            const SizedBox(height: 8),
-            // Open sets are not skipped until the user picks an action below.
-            Text(
-              [
-                l.trainingTimerProgress(completed, total),
-                if (skipped > 0) l.trainingTimerSkipped(skipped),
-                if (open > 0) l.trainingTimerOpenSets(open),
-              ].join(' · '),
-              key: const ValueKey('training-finish-summary'),
-              style: AppType.ui(14, color: t.ink2, height: 1.4),
+            if (workoutTitle case final title?) ...[
+              const SizedBox(height: kSpace8),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: kSpace12,
+                runSpacing: kSpace4,
+                children: [
+                  Text(title, style: Puls.text(14, color: Puls.muted)),
+                  if (elapsed.value != null) PlayerElapsed(elapsed: elapsed),
+                ],
+              ),
+            ],
+            const SizedBox(height: kSpace20),
+            _Result(
+              completed: completed,
+              skipped: skipped,
+              open: open,
+              total: total,
             ),
             const SizedBox(height: 16),
             if (nothing)
@@ -211,6 +236,75 @@ class _FinishSheet extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The count and the progress track repeat the spoken summary visually.
+/// An open set becomes skipped only after a choice has been made.
+class _Result extends StatelessWidget {
+  const _Result({
+    required this.completed,
+    required this.total,
+    required this.skipped,
+    required this.open,
+  });
+
+  final int completed;
+  final int total;
+  final int skipped;
+  final int open;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return Container(
+      padding: const EdgeInsets.all(kSpace16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        color: Puls.soft,
+        border: Border.all(color: Puls.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: kSpace12,
+        children: [
+          ExcludeSemantics(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text.rich(
+                TextSpan(
+                  text: '$completed',
+                  children: [
+                    TextSpan(
+                      text: ' / $total',
+                      style: const TextStyle(color: Puls.muted),
+                    ),
+                  ],
+                ),
+                style: Puls.text(
+                  48,
+                  weight: FontWeight.w700,
+                  color: Puls.mint,
+                  spacing: -2,
+                  height: 1.05,
+                ),
+              ),
+            ),
+          ),
+          PlayerSetProgress(done: completed, total: total),
+          Text(
+            [
+              l.trainingTimerProgress(completed, total),
+              if (skipped > 0) l.trainingTimerSkipped(skipped),
+              if (open > 0) l.trainingTimerOpenSets(open),
+            ].join(' · '),
+            key: const ValueKey('training-finish-summary'),
+            textAlign: TextAlign.center,
+            style: Puls.text(14, weight: FontWeight.w500, height: 1.4),
+          ),
+        ],
       ),
     );
   }
