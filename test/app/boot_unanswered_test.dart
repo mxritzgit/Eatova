@@ -30,8 +30,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Store-Zustand bootUnanswered', () {
-    test('Budget-Timeout ohne Cache: bootUnanswered statt Onboarding, die '
-        'spaete Server-Antwort fuehrt korrekt weiter', () {
+    test('Budget-Timeout ohne Cache: auch bei frueher Profilantwort kein '
+        'Onboarding auf Standardwerten vor der Uebernahme', () {
       fakeAsync((async) {
         final s = fixlaufSetup(disposeClient: false);
         s.server.profileRow = serverProfileRow(completedProfile);
@@ -40,14 +40,15 @@ void main() {
         s.store.profileReady.then((_) => offen = true);
 
         s.store.start();
+        async.elapse(const Duration(seconds: 1));
+        s.server.releaseProfileRead();
         async.elapse(kBootNetworkBudget + const Duration(seconds: 1));
         async.flushMicrotasks();
 
         expect(offen, isTrue, reason: 'Vorbedingung: das Budget hat das Gate '
             'geoeffnet');
         expect(s.store.bootUnanswered, isTrue,
-            reason: 'ohne Server-Antwort weiss der Store nichts — kein '
-                'Onboarding auf Ctor-Defaults');
+            reason: 'Das Bestandsprofil liegt noch im laufenden Boot-Load.');
 
         s.server.holdReads = false;
         s.server.releaseReads();

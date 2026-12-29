@@ -7,7 +7,9 @@ import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/lifetime_stats.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
 import 'package:eatova/src/models/reminder_time.dart';
+import 'package:eatova/src/services/energy_check.dart';
 import 'package:eatova/src/services/health_service.dart';
+import 'package:eatova/src/services/kcal_calculator.dart';
 import 'package:eatova/src/services/local_cache.dart';
 import 'package:eatova/src/services/notification_service.dart';
 import 'package:eatova/src/services/streak_reminder_planner.dart';
@@ -206,6 +208,14 @@ void main() {
         // 1,120 kcal: complete, today's slot is gone.
         expect(notifications.last.first.scheduledFor, DateTime(2026, 7, 16, 20));
 
+        // The same meals no longer meet half of a higher goal.
+        await store.applySettings(
+          newProfile: store.profile.copyWith(dailyKcalGoal: 2500),
+          notificationsEnabled: true,
+        );
+        await pumpEventQueue();
+        expect(notifications.last.first.scheduledFor, DateTime(2026, 7, 15, 20));
+
         await store.removeLoggedMeal(second);
         await pumpEventQueue();
         expect(
@@ -213,9 +223,47 @@ void main() {
           'Heute erst 420 kcal eingetragen – fehlt noch etwas?',
         );
 
-        await store.updateLoggedMealDetails(first, result: _meal(1200));
+        await store.updateLoggedMealDetails(first, result: _meal(1300));
         await pumpEventQueue();
         expect(notifications.last.first.scheduledFor, DateTime(2026, 7, 16, 20));
+      });
+    });
+
+    test('der Wochencheck aktualisiert die heutige Erinnerung', () async {
+      await withClock(Clock.fixed(morning), () async {
+        final notifications = _Notifications();
+        final store = HomeStore(
+          sync: null,
+          health: const NoopHealthService(),
+          notificationService: notifications,
+          initialUserName: 'Test',
+          emitSnack: _noopSnack,
+          debugCache: LocalCache(InMemoryKeyValueStore(), 'user-a'),
+        );
+        addTearDown(store.dispose);
+        final live = const KcalCalculator().applyLiveGoals(
+          store.profile.copyWith(onboardingCompleted: true),
+        );
+        await store.applySettings(newProfile: live, notificationsEnabled: false);
+        await store.setNotificationsEnabled(true);
+        final goal = live.dailyKcalGoal;
+        await store.addResultToDailyTotal(_meal((goal / 2).ceil()));
+        await pumpEventQueue();
+        expect(notifications.last.first.scheduledFor, DateTime(2026, 7, 16, 20));
+        await store.acceptEnergyCheck(EnergyCheckProposal(
+          stepKcal: 100,
+          newAdjustmentKcal: 100,
+          currentGoalKcal: goal,
+          newGoalKcal: goal + 100,
+          observedKcal: 2600,
+          modelledKcal: 2300,
+          weeklyRateKg: 0,
+          loggedDays: 21,
+          weighInDays: 10,
+        ));
+        await pumpEventQueue();
+        expect(store.profile.dailyKcalGoal, greaterThan(goal));
+        expect(notifications.last.first.scheduledFor, DateTime(2026, 7, 15, 20));
       });
     });
 

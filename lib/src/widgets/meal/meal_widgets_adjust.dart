@@ -46,66 +46,6 @@ Future<List<MealComponent>?> showWeightAdjustmentSheet(
 }
 
 // ---------------------------------------------------------------------------
-// D5: drag guard and the sheet's own grabber. The "discard changes?" card
-// for every way of closing a filled form is the shared
-// [confirmDiscardChanges].
-// ---------------------------------------------------------------------------
-
-/// D5: intercepts the drag-down dismiss of a modal bottom sheet. A `PopScope`
-/// only sees the barrier tap; a drag goes `onClosing` → **`Navigator.pop`** and
-/// never asks. The lever is the gesture arena — a drag recogniser in the child
-/// beats `_BottomSheetGestureDetector`. [active] false keeps it closable.
-class _DiscardDragGuard extends StatefulWidget {
-  const _DiscardDragGuard({
-    required this.active,
-    required this.onDismissAttempt,
-    required this.child,
-  });
-
-  final bool active;
-  final VoidCallback onDismissAttempt;
-  final Widget child;
-
-  @override
-  State<_DiscardDragGuard> createState() => _DiscardDragGuardState();
-}
-
-class _DiscardDragGuardState extends State<_DiscardDragGuard> {
-  /// Minimum downward distance counted as "close". Small: the guard swallows
-  /// the gesture regardless.
-  static const double _closeIntentPx = 32;
-
-  /// Fling threshold, mirroring `_kMinFlingVelocity` in bottom_sheet.dart.
-  static const double _flingVelocity = 700;
-
-  double _dy = 0;
-
-  void _onStart(DragStartDetails details) => _dy = 0;
-
-  void _onUpdate(DragUpdateDetails details) => _dy += details.primaryDelta ?? 0;
-
-  void _onEnd(DragEndDetails details) {
-    final velocity = details.primaryVelocity ?? 0;
-    if (_dy > _closeIntentPx || velocity > _flingVelocity) {
-      widget.onDismissAttempt();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.active) return widget.child;
-    return GestureDetector(
-      // Without translucent, gaps between the children stay uncovered.
-      behavior: HitTestBehavior.translucent,
-      onVerticalDragStart: _onStart,
-      onVerticalDragUpdate: _onUpdate,
-      onVerticalDragEnd: _onEnd,
-      child: widget.child,
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
 // The sheet
 // ---------------------------------------------------------------------------
 
@@ -188,7 +128,7 @@ class _Posten {
   /// This component recalculated to the last valid weight — **one**
   /// calculation for preview, total row and save path (B1: preferring
   /// `kcalPer100G` over `caloriesKcal` showed 654 kcal but saved 156).
-  MealComponent get angepasst => item.adjustedToGrams(gramm);
+  MealComponent get angepasst => item.previewAtGrams(gramm);
 }
 
 class _MealItemAdjustmentSheet extends StatefulWidget {
@@ -213,17 +153,9 @@ class _MealItemAdjustmentSheetState extends State<_MealItemAdjustmentSheet> {
   @override
   void initState() {
     super.initState();
-    // Fall back to one synthesized item when there is no itemized breakdown.
     final quelle = widget.result.items.isNotEmpty
         ? widget.result.items
-        : <MealComponent>[
-            MealComponent(
-              name: widget.result.mealName,
-              grams: widget.result.estimatedGrams,
-              caloriesKcal: widget.result.caloriesKcal,
-              kcalPer100G: widget.result.kcalPer100G,
-            ),
-          ];
+        : <MealComponent>[widget.result.asSingleComponent];
     for (final item in quelle) {
       _neuerPosten(item);
     }
@@ -308,7 +240,7 @@ class _MealItemAdjustmentSheetState extends State<_MealItemAdjustmentSheet> {
       builder: (context) =>
           _AddItemDialog(restTraegtMakros: _restTraegtMakros),
     );
-    if (newItem != null) {
+    if (mounted && newItem != null) {
       _appendItem(newItem);
     }
   }
@@ -340,7 +272,7 @@ class _MealItemAdjustmentSheetState extends State<_MealItemAdjustmentSheet> {
     if (!mounted || !verwerfen) return;
     // Dialog already popped. Deliberately WITHOUT a result: discarding yields
     // `null` like a cancel, which callers treat as "apply nothing".
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   @override
@@ -368,8 +300,21 @@ class _MealItemAdjustmentSheetState extends State<_MealItemAdjustmentSheet> {
       for (final index in uebrig)
         if (_posten[index].ungueltig) index,
     ];
-    final canSave = adjustedItems.isNotEmpty && invalidGrams.isEmpty;
+    final invalidHint = invalidGrams.isNotEmpty
+        ? l10n.foodItemWeightInvalidHint(_postenMinG, _postenMaxG)
+        : widget.result.adjustmentOverflow(adjustedItems)?.hint(l10n);
+    final canSave = adjustedItems.isNotEmpty && invalidHint == null;
     final addedCount = _posten.length - _startAnzahl;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final header = SheetHeader(
+      title: l10n.foodAdjustItemsTitle,
+      subtitle: _statusLine(addedCount, l10n),
+      closeKey: const ValueKey('analyse-adjust-close'),
+      onClose: () => Navigator.of(context).maybePop(),
+      padding: keyboard
+          ? const EdgeInsets.only(top: 4, bottom: 14)
+          : SheetHeader.defaultPadding,
+    );
 
     return PopScope<List<MealComponent>?>(
       // Only while something is at stake. `Navigator.pop` — apply — bypasses
@@ -379,7 +324,9 @@ class _MealItemAdjustmentSheetState extends State<_MealItemAdjustmentSheet> {
         if (didPop) return;
         _askDiscard();
       },
-      child: _DiscardDragGuard(
+      // Changing the gesture callbacks keeps the focused field mounted
+      // when the first keystroke activates the discard guard.
+      child: SheetDismissGuard(
         active: _dirty,
         onDismissAttempt: _askDiscard,
         child: Padding(
@@ -392,20 +339,13 @@ class _MealItemAdjustmentSheetState extends State<_MealItemAdjustmentSheet> {
             mainAxisSize: MainAxisSize.min,
             children: [
               // OUTSIDE the scroll area: a drag on a scrollable belongs to it.
-              // Drawn inside [_DiscardDragGuard] rather than on the route.
+              // Drawn inside [SheetDismissGuard] rather than on the route.
               const SheetHandle(
                 padding: EdgeInsets.symmetric(vertical: 11),
               ),
-              // The shared header like every food sheet: a level-1 title and
-              // the close ring. The ring is also the screen reader's way out
-              // (the handle no longer needs a dismiss node of its own); it
-              // goes through `maybePop`, so the discard guard asks.
-              SheetHeader(
-                title: l10n.foodAdjustItemsTitle,
-                subtitle: _statusLine(addedCount, l10n),
-                closeKey: const ValueKey('analyse-adjust-close'),
-                onClose: () => Navigator.of(context).maybePop(),
-              ),
+              // At large type the instructions alone can fill the space
+              // above the keyboard. Let them scroll with the fields.
+              if (!keyboard) header,
               Flexible(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -413,6 +353,7 @@ class _MealItemAdjustmentSheetState extends State<_MealItemAdjustmentSheet> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (keyboard) header,
                       const SizedBox(height: 4),
                       for (var index = 0; index < _posten.length; index++) ...[
                         if (_removed.contains(index))
@@ -508,13 +449,10 @@ class _MealItemAdjustmentSheetState extends State<_MealItemAdjustmentSheet> {
                       ],
                       // The offending row may have scrolled out of view, so the
                       // locked button states its own reason (P8-02).
-                      if (invalidGrams.isNotEmpty) ...[
+                      if (invalidHint != null) ...[
                         const SizedBox(height: 8),
                         Text(
-                          l10n.foodItemWeightInvalidHint(
-                            _postenMinG,
-                            _postenMaxG,
-                          ),
+                          invalidHint,
                           key: const ValueKey('analyse-invalid-weight-hint'),
                           style: AppType.ui(
                             11,
@@ -1077,7 +1015,7 @@ class _AddItemDialogState extends State<_AddItemDialog> {
     _discardDialogOpen = false;
     if (!mounted || !verwerfen) return;
     // Exactly ONE level closes: this dialog; the sheet keeps its weights.
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   @override

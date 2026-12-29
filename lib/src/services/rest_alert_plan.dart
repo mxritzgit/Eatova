@@ -16,13 +16,15 @@ import 'rest_alerts.dart';
   required TrainingWorkout workout,
   required int exerciseIndex,
   required int setIndex,
+  int? restSeconds,
   required AppLocalizations l10n,
 }) {
   final rest = phase == TrainingSessionPhase.rest;
   final exercise = workout.exercises[exerciseIndex];
+  final duration = restSeconds ?? exercise.restSeconds;
   final restFollows =
       !rest &&
-      exercise.restSeconds > 0 &&
+      duration > 0 &&
       !(exerciseIndex == workout.exercises.length - 1 &&
           setIndex == exercise.sets - 1);
   return (
@@ -41,7 +43,7 @@ import 'rest_alerts.dart';
     followUp: restFollows
         ? (
             id: restAlertFollowUpIdForSession(sessionId),
-            at: phaseEndsAt.add(Duration(seconds: exercise.restSeconds)),
+            at: phaseEndsAt.add(Duration(seconds: duration)),
             title: l10n.trainingRestAlertTitle,
             body: l10n.trainingRestAlertBody,
           )
@@ -64,6 +66,7 @@ List<PlannedRestAlert> plannedRestAlertsFor(
     workout: snapshot.workout,
     exerciseIndex: snapshot.exerciseIndex,
     setIndex: snapshot.setIndex,
+    restSeconds: snapshot.restSeconds,
     l10n: l10n,
   );
   return [planned.phase, ?planned.followUp];

@@ -100,8 +100,6 @@ class PaywallTopBar extends StatelessWidget {
             child: Text(
               l10n.premiumEyebrow,
               semanticsLabel: l10n.premiumScreenLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
               style: AppType.sectionEyebrow(t.inkMuted),
             ),
           ),
@@ -698,11 +696,12 @@ class PaywallPlanPicker extends StatelessWidget {
 
   /// The yearly plan's saving over twelve monthly payments.
   final int? savingsPercent;
-  final ValueChanged<PremiumPeriod> onChoose;
+  final ValueChanged<PremiumPeriod>? onChoose;
 
   @override
   Widget build(BuildContext context) {
     final chosen = selected;
+    final choose = onChoose;
     final trial =
         chosen != null &&
         chosen.period == PremiumPeriod.yearly &&
@@ -721,7 +720,7 @@ class PaywallPlanPicker extends StatelessWidget {
               savingsPercent: offer.period == PremiumPeriod.yearly
                   ? savingsPercent
                   : null,
-              onTap: () => onChoose(offer.period),
+              onTap: choose == null ? null : () => choose(offer.period),
               // The trial belongs to the plan that has it: its timeline
               // hangs inside that plan's lit well and folds away with it.
               footer: trial && identical(offer, chosen)
@@ -751,7 +750,7 @@ class PaywallPlanCard extends StatelessWidget {
 
   final PremiumOffer offer;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   /// The yearly plan's saving over twelve monthly payments.
   final int? savingsPercent;
@@ -789,20 +788,23 @@ class PaywallPlanCard extends StatelessWidget {
           style: AppType.ui(13, weight: FontWeight.w700, color: t.accentText),
         ),
     ];
+    final tap = onTap;
     final row = MergeSemantics(
       child: Semantics(
         button: true,
+        enabled: tap != null,
         selected: selected,
         inMutuallyExclusiveGroup: true,
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
             key: ValueKey('paywall-plan-${offer.period.name}'),
-            onTap: () {
-              // Only a real change ticks; the chosen plan stays silent.
-              if (!selected) unawaited(HapticFeedback.selectionClick());
-              onTap();
-            },
+            onTap: tap == null
+                ? null
+                : () {
+                    if (!selected) unawaited(HapticFeedback.selectionClick());
+                    tap();
+                  },
             borderRadius: radius,
             splashFactory: NoSplash.splashFactory,
             highlightColor: t.accentTint,
@@ -875,6 +877,7 @@ class PaywallPlanCard extends StatelessWidget {
     );
     final extra = footer;
     return PressScale(
+      enabled: tap != null,
       scale: kPressScaleCard,
       child: AnimatedContainer(
         duration: motionDuration(context, kMotionEnter),

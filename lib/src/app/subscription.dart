@@ -137,7 +137,6 @@ class SubscriptionController extends ChangeNotifier implements PurchaseAccount {
   final bool canPurchase;
 
   PlanStatus _plan = PlanStatus.assumed();
-  bool _loaded = false;
   bool _disposed = false;
 
   /// Bumped by every verified purchase, so a server read that started
@@ -172,12 +171,6 @@ class SubscriptionController extends ChangeNotifier implements PurchaseAccount {
   PlanStatus get plan => _plan;
 
   bool get isPremium => _plan.isPremium;
-
-  /// Whether the cached plan has been read.
-  bool get loaded => _loaded;
-
-  /// The store's plans; empty until [loadOffers] found some.
-  List<PremiumOffer> get offers => _offers;
 
   /// Null until [loadOffers] asked the store.
   BillingAvailability? get availability => _availability;
@@ -229,9 +222,8 @@ class SubscriptionController extends ChangeNotifier implements PurchaseAccount {
     // A server plan that arrived meanwhile (a resume refresh, a limit hit)
     // is newer; only a server plan clears `assumed`.
     if (cached != null && revision == _revision && _plan.assumed) {
-      _setPlan(cached);
+      _setPlan(_withKnownUsage(cached));
     }
-    _loaded = true;
     notifyListeners();
     await refresh(force: true);
   }
@@ -293,20 +285,30 @@ class SubscriptionController extends ChangeNotifier implements PurchaseAccount {
             subscription.expiresAt.isAfter(now.subtract(kStoreRecheckBehind)));
   }
 
-  /// A server plan, keeping today's higher local counts ([noteUsage]) that a
-  /// read started earlier may not have seen yet.
-  void _adoptServerPlan(PlanStatus server) {
-    var next = server;
-    if (_plan.usage.day.isAtSameMomentAs(server.usage.day)) {
-      var usage = server.usage;
-      for (final feature in PlanFeature.values) {
-        final local = _plan.usage.usedFor(feature);
-        if (local > usage.usedFor(feature)) {
-          usage = usage.withUsed(feature, local);
-        }
+  /// A slow cache or server read may predate a local count, even by a UTC
+  /// day. Keep the new day's counts without carrying over yesterday's.
+  PlanStatus _withKnownUsage(PlanStatus incoming) {
+    final local = _plan.usage;
+    var usage = incoming.usage;
+    if (!local.day.isAtSameMomentAs(usage.day)) {
+      if (local.day.isAfter(usage.day) &&
+          local.day.isAtSameMomentAs(utcDay(clock.now())) &&
+          PlanFeature.values.any((feature) => local.usedFor(feature) > 0)) {
+        return incoming.withUsage(local);
       }
-      if (usage != server.usage) next = server.withUsage(usage);
+      return incoming;
     }
+    for (final feature in PlanFeature.values) {
+      final used = local.usedFor(feature);
+      if (used > usage.usedFor(feature)) {
+        usage = usage.withUsed(feature, used);
+      }
+    }
+    return usage == incoming.usage ? incoming : incoming.withUsage(usage);
+  }
+
+  void _adoptServerPlan(PlanStatus server) {
+    final next = _withKnownUsage(server);
     if (next == _plan) return;
     _setPlan(next);
     notifyListeners();
@@ -593,10 +595,10 @@ class SubscriptionController extends ChangeNotifier implements PurchaseAccount {
   /// that differs from the known plan means the plan changed, so it is read
   /// again.
   void noteLimitHit(PlanLimitHit hit) {
-    if (_disposed) return;
+    if (_disposed || !hit.resetAt.isAfter(clock.now())) return;
     noteUsage(hit.feature, hit.limit);
     if (hit.tier != _plan.tier || hit.limit != _plan.limitFor(hit.feature)) {
-      unawaited(refresh(force: true));
+      _readAgain();
     }
   }
 
@@ -715,12 +717,4 @@ Future<void> openPremium(
   final opener = SubscriptionScope.maybeOf(context)?.opener;
   if (opener == null) return Future<void>.value();
   return opener(context, source);
-}
-
-/// Opens the store's subscription management for the bound account; a no-op
-/// without one.
-Future<void> openManageSubscription(BuildContext context) {
-  final controller = SubscriptionScope.controllerOf(context);
-  if (controller == null) return Future<void>.value();
-  return controller.openManageSubscriptions();
 }

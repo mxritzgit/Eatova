@@ -151,10 +151,11 @@ class _PlainGate implements RestAlertPermissionGate {
 final class _Gate extends _PlainGate implements RestAlertExplainerMemory {
   _Gate(super.value, {super.grant});
   bool shown = false;
+  Future<bool>? pendingShown;
   int marks = 0;
 
   @override
-  Future<bool> explainerShown() async => shown;
+  Future<bool> explainerShown() => pendingShown ?? Future.value(shown);
 
   @override
   Future<void> markExplainerShown() async {
@@ -396,6 +397,23 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('a timed set without a prior weight has no copy action', (
+      tester,
+    ) async {
+      await withClock(Clock.fixed(DateTime.utc(2026, 10, 20)), () async {
+        final previous = TrainingSessionController(
+          plan: timerPlan(),
+          autoTick: false,
+        )..completeRemainingAsPlanned();
+        final entry = previous.completion();
+        previous.dispose();
+        await _open(tester, plan: timerPlan(duration: 60), history: [entry]);
+        expect(_key('training-set-weight-0-0'), findsOneWidget);
+        expect(_key('training-set-last-0-0'), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      });
+    });
+
     testWidgets('copying Last time into a focused field shows what ✓ saves', (
       tester,
     ) async {
@@ -541,6 +559,24 @@ void main() {
   group('time keeps running (spec A4)', () {
     // A lock longer than the rest: training_qa/rest_survives_background_test.
 
+    testWidgets('unlocking just after a rest never starts a timed set', (
+      tester,
+    ) async {
+      final host = await _open(tester, plan: _restIntoTimed());
+      await _tap(tester, 'training-set-check-0-0');
+      _lifecycle(tester, _background);
+      await tester.pump();
+      host.clock.elapse(const Duration(seconds: 10, milliseconds: 100));
+      _lifecycle(tester, _foreground);
+      await tester.pumpAndSettle();
+      final saved = host.writes.last!;
+      expect(saved.phase, TrainingSessionPhase.exercise);
+      expect(saved.phaseEndsAt, isNull);
+      expect(saved.remainingMilliseconds, 20000);
+      expect(host.alerts.cues, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('a covering page never pauses the rest', (tester) async {
       final host = await _open(tester);
       await _tap(tester, 'training-set-check-0-0');
@@ -651,6 +687,10 @@ void main() {
       );
       await _tap(tester, 'training-timer-rest-minus');
       expect(host.writes.last!.phaseEndsAt, ends);
+      await _menu(tester, 'training-timer-pause');
+      await _tap(tester, 'training-timer-rest-minus');
+      expect(host.writes.last!.phaseEndsAt, isNull);
+      expect(host.writes.last!.remainingMilliseconds, 15000);
       await _tap(tester, 'training-timer-skip-rest');
       expect(host.writes.last!.phase, TrainingSessionPhase.exercise);
       expect(host.writes.last!.setIndex, 1);
@@ -694,12 +734,20 @@ void main() {
     ) async {
       await _open(tester);
       await _tap(tester, 'training-set-check-0-0');
+      final weight = _key('training-set-weight-0-1');
+      await tester.enterText(weight, '45');
+      final focus = tester.widget<TextField>(weight).focusNode!;
+      expect(focus.hasFocus, isTrue);
       await _tap(tester, 'training-timer-rest-expand');
       expect(_key('training-rest-view'), findsOneWidget);
       expect(find.text('01:00'), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(focus.canRequestFocus, isFalse);
       await _tap(tester, 'training-timer-rest-collapse');
       expect(_key('training-rest-view'), findsNothing);
       expect(_key('training-rest-bar'), findsOneWidget);
+      expect(focus.canRequestFocus, isTrue);
+      expect(tester.widget<TextField>(weight).controller!.text, '45');
       await tester.pumpWidget(const SizedBox());
     });
   });
@@ -935,6 +983,27 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('closing the explainer while inactive waits for the player', (
+      tester,
+    ) async {
+      final host = await _open(
+        tester,
+        gate: _Gate(RestAlertPermission.notAsked),
+      );
+      await _tap(tester, 'training-set-check-0-0');
+      await tester.pumpAndSettle();
+      _lifecycle(tester, [AppLifecycleState.inactive]);
+      host.clock.elapse(const Duration(seconds: 61));
+      await tester.tap(_key('training-alerts-later'));
+      await tester.pumpAndSettle();
+      final hidden = host.writes.last!;
+      _lifecycle(tester, [AppLifecycleState.resumed]);
+      await tester.pumpAndSettle();
+      expect(hidden.phase, TrainingSessionPhase.rest);
+      expect(host.writes.last!.phase, TrainingSessionPhase.exercise);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('a system prompt answered with no leaves the quiet chip', (
       tester,
     ) async {
@@ -1095,6 +1164,17 @@ void main() {
       expect(host.awake.on, isFalse, reason: 'the sheet is on top');
       await _elapse(tester, host, const Duration(seconds: 5));
       expect(host.awake.on, isFalse);
+      await tester.pump(const Duration(seconds: 1));
+      final elapsed = tester.widget<Text>(_key('training-timer-elapsed')).data!;
+      expect(elapsed, '00:09');
+      expect(
+        find.descendant(
+          of: _key('training-finish-sheet'),
+          matching: find.text(elapsed),
+        ),
+        findsOneWidget,
+        reason: 'the header and the open summary show the same current time',
+      );
       await _tap(tester, 'training-finish-keep');
       await tester.pumpAndSettle();
       expect(host.awake.on, isTrue, reason: 'the interval still runs');
@@ -1146,6 +1226,35 @@ void main() {
   });
 
   group('finishing (spec A7)', () {
+    testWidgets('late alert checks and resume preserve the sets in Finish', (
+      tester,
+    ) async {
+      final pending = Completer<bool>();
+      final gate = _Gate(RestAlertPermission.notAsked)
+        ..pendingShown = pending.future;
+      final host = await _open(tester, plan: _restIntoTimed(), gate: gate);
+      await _tap(tester, 'training-set-check-0-0');
+      await _tap(tester, 'training-set-check-1-0');
+      expect(host.writes.last!.phase, TrainingSessionPhase.exercise);
+      expect(host.writes.last!.phaseEndsAt, isNotNull);
+      await _tap(tester, 'training-timer-finish');
+      await tester.pumpAndSettle();
+      pending.complete(false);
+      await tester.pumpAndSettle();
+      expect(_key('training-alerts-later'), findsNothing);
+      expect(_key('training-finish-save').hitTestable(), findsOneWidget);
+      _lifecycle(tester, _background);
+      await tester.pump();
+      host.clock.elapse(const Duration(seconds: 30));
+      _lifecycle(tester, _foreground);
+      await tester.pumpAndSettle();
+      await _tap(tester, 'training-finish-save');
+      await tester.pumpAndSettle();
+      final saved = host.completed.single.snapshot;
+      expect(saved.completedSets.single.exerciseIndex, 0);
+      expect(saved.skippedSets.single.exerciseIndex, 1);
+    });
+
     testWidgets('with open sets the honest primary saves only what was done', (
       tester,
     ) async {
@@ -1545,11 +1654,15 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('save failure is sanitized and retried', (tester) async {
+    testWidgets('a failed checkpoint leaves the next set and Retry reachable '
+        'above the keyboard', (tester) async {
       var fail = false;
       final writes = <TrainingSessionSnapshot?>[];
       await _open(
         tester,
+        size: const Size(320, 568),
+        scale: 2,
+        locale: 'de',
         persist: (value) async {
           if (fail) throw StateError('private-account-path');
           writes.add(value);
@@ -1561,10 +1674,22 @@ void main() {
       expect(_key('training-timer-save-error'), findsOneWidget);
       expect(find.textContaining('private-account-path'), findsNothing);
       expect(_key('training-rest-bar'), findsOneWidget, reason: 'still runs');
+      final weight = _key('training-set-weight-0-1');
+      await tester.enterText(weight, '42,5');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(weight);
+      await tester.pumpAndSettle();
+      expect(weight.hitTestable(), findsOneWidget);
+      expect(_key('training-timer-retry').hitTestable(), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(tester.takeException(), isNull);
       fail = false;
       await _tap(tester, 'training-timer-retry');
       expect(_key('training-timer-save-error'), findsNothing);
       expect(writes.last!.completedSets, hasLength(1));
+      expect(writes.last!.draftWeightKg, 42.5);
       await tester.pumpWidget(const SizedBox());
     });
 
@@ -1743,6 +1868,33 @@ void main() {
       });
     }
 
+    testWidgets('Finish leaves a reminder opened during the save on top', (
+      tester,
+    ) async {
+      final save = Completer<void>();
+      await _open(tester, complete: (_) => save.future);
+      await _tap(tester, 'training-set-check-0-0');
+      await _tap(tester, 'training-timer-finish');
+      await tester.pumpAndSettle();
+      await _tap(tester, 'training-finish-save');
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(TrainingPlayerScreen));
+      unawaited(
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Reminder')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      save.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Reminder'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Open fixture'), findsOneWidget);
+    });
+
     testWidgets('a failed Finish pauses the workout: no rest or timed set '
         'runs on until Retry resolves', (tester) async {
       var completions = 0;
@@ -1808,6 +1960,31 @@ void main() {
       expect(writes.last, isNull);
       expect(writes.where((s) => s == null), hasLength(2));
       expect(find.text('Open fixture'), findsOneWidget);
+    });
+
+    testWidgets('editing after a failed discard makes Retry save the edit', (
+      tester,
+    ) async {
+      final writes = <TrainingSessionSnapshot?>[];
+      var failClear = true;
+      await _open(
+        tester,
+        persist: (value) async {
+          if (value == null && failClear) throw StateError('clear failed');
+          writes.add(value);
+          return true;
+        },
+      );
+      await _menu(tester, 'training-timer-discard');
+      await _tap(tester, 'training-timer-confirm-exit');
+      await tester.pumpAndSettle();
+      failClear = false;
+      await tester.enterText(_key('training-set-weight-0-0'), '42');
+      await _tap(tester, 'training-timer-retry');
+      await tester.pumpAndSettle();
+      expect(writes.last?.draftWeightKg, 42);
+      expect(find.byType(TrainingPlayerScreen), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
     });
 
     for (final terminal in ['discard', 'finish']) {
@@ -1934,9 +2111,26 @@ void main() {
           expect(rect.height, greaterThanOrEqualTo(48), reason: id);
           expect(_key(id).hitTestable(), findsOneWidget, reason: id);
         }
+        final interval = find.descendant(
+          of: find.byType(PlayerSetRow),
+          matching: find.text('1:00:00'),
+        );
+        // The localized column name adds a semantics wrapper around the
+        // displayed duration. Measure the actual laid-out glyphs.
+        final paragraph = tester.renderObject<RenderParagraph>(
+          find.descendant(of: interval.first, matching: find.byType(RichText)),
+        );
+        expect(
+          paragraph.getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 7),
+          ),
+          hasLength(1),
+          reason: 'even a one-hour interval stays on a single line',
+        );
         await _tap(tester, 'training-set-check-0-0');
         await _elapse(tester, host, const Duration(seconds: 3604));
         expect(_key('training-rest-bar'), findsOneWidget);
+        expect(_key('training-timer-rest-expand').hitTestable(), findsOneWidget);
         for (final id in [
           'training-timer-rest-minus',
           'training-timer-rest-plus',

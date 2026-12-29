@@ -187,6 +187,41 @@ void main() {
   });
 
   group('pickRecipeForSlot', () {
+    test('weighed picks distinguish unknown protein from a measured zero', () {
+      for (final grams in <double?>[null, 0]) {
+        final recipe = _recipe('user_soup', userCreated: true).copyWith(
+          structuredIngredients: [
+            RecipeIngredient(
+              name: 'Soup',
+              grams: 100,
+              per100g: RecipeNutrition(caloriesKcal: 125, proteinG: grams),
+            ),
+          ],
+        );
+        RecipePick pick({bool planned = false, FitnessRecipe? other}) =>
+            pickRecipeForSlot(
+              slot: MealSlot.dinner,
+              day: evening,
+              remainingKcal: 900,
+              recipes: [recipe, ?other],
+              plannedMeals: [
+                if (planned)
+                  PlannedMeal.create(
+                    recipe: recipe,
+                    day: evening,
+                    slot: MealSlot.dinner,
+                    servings: 2,
+                  ),
+              ],
+            )!;
+        expect(pick().proteinG, grams);
+        final dinner = pick(planned: true);
+        expect(dinner.kcal, 250);
+        expect(dinner.proteinG, grams);
+        expect(pick(other: _recipe('beans')).recipe.slug, 'beans');
+      }
+    });
+
     test('near-equal picks rotate by calendar day and stay all day; a '
         'clearly leaner one never joins', () {
       final picks = [

@@ -51,6 +51,19 @@ void main() {
     expect(r.explicitZeroKcal, isTrue);
   });
 
+  test('kleine Portion bleibt auch nach dem Anpassen wiederverwendbar', () {
+    MealAnalysisResult tea(int grams) => MealAnalysisResult.manualEntry(
+      name: 'Tee',
+      kcalPer100G: 2,
+      grams: grams,
+    );
+    for (final small in [tea(20), tea(100).adjustedToGrams(20)]) {
+      expect(small.caloriesKcal, 0);
+      expect(small.explicitZeroKcal, isTrue);
+      expect(small.adjustedToGrams(500).caloriesKcal, 10);
+    }
+  });
+
   test('Defensiv-Klemmen für Werte außerhalb der Formulargrenzen', () {
     // The form rejects such input; the factory still clamps in case another
     // caller appears.

@@ -120,6 +120,9 @@ void main() {
 
       expect(_text(tester, _ziel), 'Schritte');
       expect(_balkenWert(tester), 0.0);
+      await tester.ensureVisible(find.byKey(_balken));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel(RegExp('Schrittziel')), findsNothing);
     });
 
     testWidgets('eine echte 0 (Quelle da, noch kein Schritt) bleibt sichtbar', (

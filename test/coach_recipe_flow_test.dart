@@ -192,6 +192,52 @@ Future<void> _type(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('a stale recipe sheet cannot write after a switch or sync', (
+    tester,
+  ) async {
+    final svc = _RecipeCoach.create()
+      ..history = [
+        ChatMessage(
+          id: 'existing',
+          role: ChatRole.assistant,
+          content: 'Vorschlag',
+          createdAt: DateTime(2026, 9, 25),
+          recipeProposal: _proposal(),
+        ),
+      ];
+    final created = <FitnessRecipe>[];
+    final slugs = <String>{};
+    await _pumpCoach(
+      tester,
+      service: svc,
+      created: created,
+      userRecipeSlugs: slugs,
+    );
+    for (final switchAccount in [false, true]) {
+      await tester.tap(find.byKey(const ValueKey('coach-recipe-add')));
+      await tester.pumpAndSettle();
+      if (switchAccount) {
+        await _pumpCoach(tester, service: _RecipeCoach.create(), created: created);
+      } else {
+        slugs.add(FitnessRecipe.coachProposalSlug('existing'));
+      }
+      final confirm = find.byKey(const ValueKey('coach-recipe-sheet-confirm'));
+      await tester.ensureVisible(confirm);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(created, isEmpty, reason: 'account changed: $switchAccount');
+      slugs.clear();
+      if (!switchAccount) {
+        await _pumpCoach(
+          tester,
+          service: svc,
+          created: created,
+          userRecipeSlugs: slugs,
+        );
+      }
+    }
+  });
+
   testWidgets('failed recipe commit shows an error and permits retry', (
     tester,
   ) async {

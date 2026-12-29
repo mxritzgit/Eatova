@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eatova/src/l10n/l10n.dart';
@@ -152,6 +153,10 @@ void main() {
   testWidgets(
     'unbekannte Makros machen den Schnitt zur Untergrenze',
     (tester) => withClockAt(_jetzt, () async {
+      tester.view.physicalSize = const Size(960, 1704);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final totals = [
         TrendDayTotals(
           day: _daysAgo(0),
@@ -171,11 +176,23 @@ void main() {
           carbsMissing: 1,
         ),
       ];
-      await _pumpTrends(tester, loader: () => Future.value(totals));
+      await _pumpTrends(
+        tester,
+        loader: () => Future.value(totals),
+        textScale: 1.5,
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('90 g'), findsOneWidget);
-      expect(find.text('≥140 g'), findsOneWidget);
+      for (final text in [deL10n.todayMacroCarbs, '≥140 g']) {
+        final line = tester.renderObject<RenderParagraph>(find.text(text));
+        expect(line.didExceedMaxLines, isFalse, reason: text);
+        expect(
+          line.size.width,
+          greaterThanOrEqualTo(line.getMaxIntrinsicWidth(double.infinity) - .5),
+          reason: text,
+        );
+      }
       expect(find.text('60 g'), findsOneWidget);
     }),
   );
@@ -243,6 +260,29 @@ void main() {
       expect(find.text('noch kein vollständiger Tag'), findsNWidgets(2));
       expect(find.text('noch kein abgeschlossener Tag'), findsNothing);
       expect(find.textContaining('NaN'), findsNothing);
+    }),
+  );
+
+  testWidgets(
+    'Ein leerer Zeitraum unterscheidet sich von Tagen ohne Wochenschnitt',
+    (tester) => withClockAt(_jetzt, () async {
+      await _pumpTrends(tester, loader: () async => [_day(10, kcal: 400)]);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('trends-chart')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('trends-range-7')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('trends-empty')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('trends-range-90')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('trends-weekly-pending')),
+          matching: find.text(deL10n.trendsNoCompleteDay),
+        ),
+        findsOneWidget,
+      );
     }),
   );
 

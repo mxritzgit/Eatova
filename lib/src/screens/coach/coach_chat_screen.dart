@@ -391,24 +391,7 @@ class _CoachChatScreenState extends State<CoachChatScreen>
   /// command goes in front of it, the cursor right after the command.
   void _prepareLogDraft() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final draft = _input.text;
-      final command = _CoachCommand.log.token;
-      // Empty or a bare command ("/re", "/recipe "): nothing worth keeping.
-      // A running dictation keeps its words through the command's own path.
-      if (_listening || RegExp(r'^(/\S*)?$').hasMatch(draft.trim())) {
-        _applyCommand(command);
-        return;
-      }
-      final isLog = CoachChatController.workoutLogWishFrom(draft) != null;
-      final text = isLog ? draft : '$command ${draft.trimLeft()}';
-      _input.value = TextEditingValue(
-        text: text,
-        selection: TextSelection.collapsed(
-          offset: isLog ? text.length : command.length + 1,
-        ),
-      );
-      _inputFocus.requestFocus();
+      if (mounted) _applyCommand(_CoachCommand.log.token, fromTraining: true);
     });
   }
 
@@ -665,8 +648,13 @@ class _CoachChatScreenState extends State<CoachChatScreen>
   /// the request must not go out.
   Future<bool> _aiConsentFirst() async {
     if (aiConsentSettled(context)) return true;
+    final account = _coach.accountRevision;
+    final conversation = _coach.conversationRevision;
     final granted = await ensureAiConsent(context);
-    return granted && mounted;
+    return granted &&
+        mounted &&
+        _coach.accountRevision == account &&
+        _coach.conversationRevision == conversation;
   }
 
   /// Every send of the screen: the composer, a prepared question, a retry, a
@@ -777,6 +765,9 @@ class _CoachChatScreenState extends State<CoachChatScreen>
   /// The command menu shows while the draft looks like a started command:
   /// starts with "/", no whitespace yet, and is a known command prefix.
   bool _commandMenuVisibleFor(String draftText) {
+    // A reply can spend the last slot while the next draft is underway.
+    // A disabled field cannot dismiss the menu or edit its prefix.
+    if (!_coach.canType) return false;
     final draft = draftText.trimLeft();
     if (!draft.startsWith('/')) return false;
     if (RegExp(r'\s').hasMatch(draft)) return false;
@@ -797,7 +788,7 @@ class _CoachChatScreenState extends State<CoachChatScreen>
 
   /// Plan discovery opens a brief and meal discovery the describe sheet;
   /// recipe and log discovery prepare the composer.
-  void _applyCommand(String command) {
+  void _applyCommand(String command, {bool fromTraining = false}) {
     if (command == _CoachCommand.plan.token) {
       unawaited(_openTrainingBrief());
       return;
@@ -811,16 +802,25 @@ class _CoachChatScreenState extends State<CoachChatScreen>
       return;
     }
     HapticFeedback.selectionClick();
-    final prepared = '$command ';
-    if (_listening) {
-      // The command becomes the running dictation's draft base, so the next
-      // partial appends to it instead of writing the old base back (R17
-      // D2-M2). The words already dictated stay after it.
-      _speechDraft = prepared;
-      _setDraft(_withDictation(prepared, _speechShown));
-    } else {
-      _input.text = prepared;
-      _input.selection = TextSelection.collapsed(offset: _input.text.length);
+    // Replace a command or its prefix, keeping the wish and any dictation.
+    // Later speech partials must append to the new base exactly once.
+    final draft = (_listening ? _speechDraft : _input.text).trimLeft();
+    final prefix = RegExp(r'^/\S*').stringMatch(draft);
+    final wish = prefix != null &&
+            _CoachCommand.values.any((item) => item.offeredFor(prefix))
+        ? draft.substring(prefix.length).trimLeft()
+        : draft;
+    final prepared = '$command $wish';
+    final text = _listening ? _withDictation(prepared, _speechShown) : prepared;
+    if (_coachInputLimit.fits(text)) {
+      if (_listening) _speechDraft = prepared;
+      final insert = fromTraining && prefix?.toLowerCase() != command;
+      _input.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(
+          offset: insert ? command.length + 1 : text.length,
+        ),
+      );
     }
     _inputFocus.requestFocus();
   }
@@ -842,12 +842,13 @@ class _CoachChatScreenState extends State<CoachChatScreen>
     _describingMeal = true;
     try {
       final added = await open(text);
-      // Only the /meal draft that went into the sheet goes; text typed
-      // since then stays.
+      // A menu pick also consumes its prefix ("/", "/m", ...). Closing
+      // without Add or editing the draft meanwhile keeps the field intact.
       if (added &&
           mounted &&
           _input.text == draft &&
-          CoachChatController.mealTextFrom(draft) != null) {
+          (CoachChatController.mealTextFrom(draft) != null ||
+              _CoachCommand.meal.offeredFor(draft))) {
         _input.clear();
       }
     } finally {
@@ -905,12 +906,14 @@ class _CoachChatScreenState extends State<CoachChatScreen>
     _briefIsActive = active;
     _endDictationForSheet();
     _inputFocus.unfocus();
+    final initialDraft = _input.text;
+    final initialWish = CoachChatController.planWishFrom(initialDraft);
     final CoachTrainingBriefSubmission? submitted;
     try {
       submitted = await showCoachTrainingBrief(
         context,
         selectedPlan: selectedPlan,
-        initialWish: CoachChatController.planWishFrom(_input.text) ?? '',
+        initialWish: initialWish ?? '',
         canSubmit: () => sourceIsCurrent() && _coach.canInteract,
         isActive: active,
       );
@@ -931,7 +934,9 @@ class _CoachChatScreenState extends State<CoachChatScreen>
       textOverride: '/plan ${submitted.wish}',
       trainingContext: submitted.context,
     );
-    if (mounted && CoachChatController.planWishFrom(draft) == null) {
+    final consumed = draft == initialDraft &&
+        (initialWish != null || _CoachCommand.plan.offeredFor(initialDraft));
+    if (mounted && !consumed) {
       _entwurfZurueck(draft);
     }
     await versand;
@@ -990,6 +995,7 @@ class _CoachChatScreenState extends State<CoachChatScreen>
     final proposal = message.trainingPlanProposal;
     final onCreate = widget.onCreateTrainingPlan;
     final service = widget.service;
+    final accountRevision = _coach.accountRevision;
     final sessionId = _coach.activeSessionId;
     if (proposal == null ||
         onCreate == null ||
@@ -1011,6 +1017,7 @@ class _CoachChatScreenState extends State<CoachChatScreen>
     bool isCurrentDraft() =>
         mounted &&
         identical(widget.service, service) &&
+        _coach.accountRevision == accountRevision &&
         _coach.activeSessionId == sessionId &&
         _coach.messages.any(
           (current) =>
@@ -1147,6 +1154,7 @@ class _CoachChatScreenState extends State<CoachChatScreen>
     final onCreate = widget.onCreateRecipe;
     if (proposal == null || onCreate == null || _coach.addingRecipe) return;
     if (_isRecipeAdded(message)) return;
+    final account = _coach.accountRevision;
     HapticFeedback.selectionClick();
     try {
       final adopted = await _coach.adoptRecipe(
@@ -1158,6 +1166,7 @@ class _CoachChatScreenState extends State<CoachChatScreen>
             _RecipeAddSheet(proposal: proposal),
           );
         },
+        alreadyAdded: () => _isRecipeAdded(message),
         create: onCreate,
       );
       if (adopted == null || !mounted) return;
@@ -1177,11 +1186,15 @@ class _CoachChatScreenState extends State<CoachChatScreen>
             ? null
             : SnackBarAction(
                 label: context.l10n.coachRecipeSavedOpen,
-                onPressed: () => openRecipe(adopted.recipe),
+                onPressed: () {
+                  if (mounted && _coach.accountRevision == account) {
+                    openRecipe(adopted.recipe);
+                  }
+                },
               ),
       );
     } catch (_) {
-      if (mounted) {
+      if (mounted && _coach.accountRevision == account) {
         showAppSnack(
           context,
           context.l10n.commonLocalSaveFailed,
@@ -1601,11 +1614,12 @@ class _CoachChatScreenState extends State<CoachChatScreen>
     _endDictationForSheet();
     showEatovaSheet<void>(
       context,
-      // StatefulBuilder so the sheet rebuilds right after a delete: it does
-      // not hang on the page's setState.
-      StatefulBuilder(
-        builder: (sheetContext, setSheetState) => _SessionsSheet(
+      // This route can open before bootstrap or a list refresh finishes.
+      ListenableBuilder(
+        listenable: _coach,
+        builder: (sheetContext, _) => _SessionsSheet(
           sessions: _coach.sessions,
+          loading: _coach.loading,
           activeSessionId: _coach.activeSessionId,
           onNew: () async {
             Navigator.of(sheetContext).pop();
@@ -1615,11 +1629,7 @@ class _CoachChatScreenState extends State<CoachChatScreen>
             Navigator.of(sheetContext).pop();
             await _coach.switchToSession(id);
           },
-          onDelete: (id) async {
-            await _deleteSession(id);
-            // The delete already refreshed the list — redraw the sheet.
-            if (sheetContext.mounted) setSheetState(() {});
-          },
+          onDelete: _deleteSession,
         ),
       ),
     );
@@ -1630,27 +1640,19 @@ class _CoachChatScreenState extends State<CoachChatScreen>
   void _openCoachInfoSheet() {
     HapticFeedback.selectionClick();
     _endDictationForSheet();
-    final quota = _coach.quota;
-    // On Free with a known plan: what Premium gives, and the way there.
-    final premiumLimit = _coach.premiumLimit;
-    final upgrade = _coach.canOfferPremium
-        ? () => _openPremium(PremiumSource.coach)
-        : null;
     showEatovaSheet<void>(
       context,
-      // Only a real snapshot may show numbers: the display fallback would put
-      // the default limit here after a failed quota RPC.
-      quota == null
-          ? _CoachInfoSheetUnbekannt(
-              premiumLimit: premiumLimit,
-              onUpgrade: upgrade,
-            )
-          : _CoachInfoSheet(
-              remaining: quota.remaining.clamp(0, quota.dailyLimit),
-              dailyLimit: quota.dailyLimit,
-              premiumLimit: premiumLimit,
-              onUpgrade: upgrade,
-            ),
+      // The first real limit or a new answer can arrive with this route open.
+      ListenableBuilder(
+        listenable: _coach,
+        builder: (_, _) => _CoachInfoSheet(
+          quota: _coach.quota,
+          premiumLimit: _coach.premiumLimit,
+          onUpgrade: _coach.canOfferPremium
+              ? () => _openPremium(PremiumSource.coach)
+              : null,
+        ),
+      ),
     );
   }
 
@@ -1749,6 +1751,7 @@ class _CoachChatScreenState extends State<CoachChatScreen>
             ),
             Expanded(
               child: _CoachConversationArea(
+                composer: _buildComposer(),
                 feedback: _coach.failedSend != null || error != null
                     ? Column(
                         mainAxisSize: MainAxisSize.min,
@@ -1817,6 +1820,11 @@ class _CoachChatScreenState extends State<CoachChatScreen>
                               name: widget.userName,
                               dayBrief: widget.dayBrief,
                               canAsk: _coach.canInteract,
+                              canDescribeMeal: widget.onDescribeMeal != null &&
+                                  widget.service != null &&
+                                  _coach.activeSessionId != null &&
+                                  !_coach.loading &&
+                                  !_coach.sending,
                               onAsk: _sendPrepared,
                               onCommand: _applyCommand,
                               onDisclosureTap: _openCoachInfoSheet,
@@ -1901,46 +1909,35 @@ class _CoachChatScreenState extends State<CoachChatScreen>
                 ),
               ),
             ),
-            // Only the draft's two consumers rebuild per keystroke; the
-            // conversation above stays untouched (perf finding 3, 2026-08-31).
-            ValueListenableBuilder<String>(
-              valueListenable: _draft,
-              builder: (context, draft, _) => Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SizedBox(height: 8),
-                  _Composer(
-                    controller: _input,
-                    focus: _inputFocus,
-                    enabled: _coach.canType,
-                    canSend: _coach.canInteract,
-                    // Null while unknown: the composer then claims neither
-                    // exhausted nor a count.
-                    quota: _coach.quota,
-                    counterHidden: _commandMenuVisibleFor(draft),
-                    draft: draft,
-                    listening: _listening,
-                    dictationLanguage: _listeningLanguage,
-                    onSubmit: () => _send(),
-                    onMic: _toggleSpeechInput,
-                    onDictationLanguage: _switchDictationLanguage,
-                    onAttach: _openAttachSheet,
-                    onQuotaTap: _openCoachInfoSheet,
-                    // At 0 left on Free: the way to more instead of "0/2".
-                    onUpgrade:
-                        _coach.quotaExhausted && _coach.canOfferPremium
-                        ? () => _openPremium(PremiumSource.coach)
-                        : null,
-                  ),
-                ],
-              ),
-            ),
           ],
         );
       },
     );
   }
+
+  // Only the command menu and composer consume the draft per keystroke.
+  Widget _buildComposer() => ValueListenableBuilder<String>(
+    valueListenable: _draft,
+    builder: (context, draft, _) => _Composer(
+      controller: _input,
+      focus: _inputFocus,
+      enabled: _coach.canType,
+      canSend: _coach.canInteract,
+      quota: _coach.quota,
+      counterHidden: _commandMenuVisibleFor(draft),
+      draft: draft,
+      listening: _listening,
+      dictationLanguage: _listeningLanguage,
+      onSubmit: () => _send(),
+      onMic: _toggleSpeechInput,
+      onDictationLanguage: _switchDictationLanguage,
+      onAttach: _openAttachSheet,
+      onQuotaTap: _openCoachInfoSheet,
+      onUpgrade: _coach.quotaExhausted && _coach.canOfferPremium
+          ? () => _openPremium(PremiumSource.coach)
+          : null,
+    ),
+  );
 }
 
 /// A strip that blends scrolled content into the page background at the top
@@ -1976,17 +1973,47 @@ class _EdgeFade extends StatelessWidget {
 /// Feedback shares the remaining viewport with the conversation. Long errors
 /// stay scrollable without displacing the composer above an open keyboard.
 class _CoachConversationArea extends StatelessWidget {
-  const _CoachConversationArea({required this.conversation, this.feedback});
+  const _CoachConversationArea({
+    required this.conversation,
+    required this.composer,
+    this.feedback,
+  });
 
   final Widget conversation;
+  final Widget composer;
   final Widget? feedback;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      // Measure after the header and keyboard. Leave a line between the
+      // edge fades even with a five-line draft and both counters.
+      final height = constraints.maxHeight;
+      final usable = math.max(0.0, height - MediaQuery.paddingOf(context).bottom);
+      // An error above a long draft needs room for at least one readable
+      // line and its padding, even when the keyboard is open.
+      final reserved = math.min(80.0, usable / (feedback == null ? 4 : 3));
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: _history()),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: height - reserved),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: composer,
+            ),
+          ),
+        ],
+      );
+    },
+  );
 
   // The boundary matters because of the LayoutBuilder: every rebuild below it
   // (orb breath, thinking dots, each streamed token) relayouts it, and a
   // relayout repaints up to the nearest boundary. Without one that was the
   // whole tab, header and composer included, on every animation frame.
-  @override
-  Widget build(BuildContext context) => RepaintBoundary(
+  Widget _history() => RepaintBoundary(
     child: LayoutBuilder(
       builder: (context, constraints) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1995,7 +2022,10 @@ class _CoachConversationArea extends StatelessWidget {
           if (feedback != null)
             ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: constraints.maxHeight * .6,
+                maxHeight: math.max(
+                  constraints.maxHeight * .6,
+                  math.min(64.0, constraints.maxHeight * .9),
+                ),
               ),
               child: SingleChildScrollView(
                 key: const ValueKey('coach-feedback-scroll'),
@@ -2118,61 +2148,6 @@ class _UnsentNotice extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-/// (i) sheet for "daily quota unknown" — twin of [_CoachInfoSheet] without its
-/// number part.
-///
-/// [_CoachInfoSheet] takes two `int` and would show the default limit after a
-/// failed quota RPC, i.e. claim a full quota exactly when the app knows
-/// nothing. Hence a number-free line and NO bar: an empty bar reads as spent,
-/// a full one as free, and both would be a claim.
-///
-/// The C8 disclosure part is shared with the twin ([_coachInfoDisclosure]).
-/// Merging the sheets themselves needs a nullable snapshot in
-/// [_CoachInfoSheet]'s signature and is still open; until then
-/// `test/coach_ai_disclosure_test.dart` checks BOTH versions against the same
-/// key list.
-class _CoachInfoSheetUnbekannt extends StatelessWidget {
-  const _CoachInfoSheetUnbekannt({this.premiumLimit, this.onUpgrade});
-
-  /// See [_CoachInfoSheet.premiumLimit].
-  final int? premiumLimit;
-  final VoidCallback? onUpgrade;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.t;
-    final l10n = context.l10n;
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.82,
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-          child: Column(
-            key: const ValueKey('coach-info-sheet'),
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              ..._coachInfoDisclosure(context),
-              Text(
-                l10n.coachInfoLimitUnknown(
-                  coachQuotaResetLabel(l10n.localeName),
-                ),
-                key: const ValueKey('coach-info-limit-unbekannt'),
-                style: AppType.callout(t.ink2),
-              ),
-              if (premiumLimit case final limit?)
-                _InfoPremium(limit: limit, onUpgrade: onUpgrade),
-            ],
-          ),
-        ),
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../l10n/l10n.dart';
+import '../../models/favorite_meal.dart';
 import '../../models/meal_analysis_result.dart';
 import '../../models/logged_meal.dart';
 import '../../models/model_limits.dart';
@@ -90,6 +91,8 @@ class ManualMealSheet extends StatefulWidget {
   State<ManualMealSheet> createState() => _ManualMealSheetState();
 }
 
+enum _SaveFailure { conflict, local }
+
 class _ManualMealSheetState extends State<ManualMealSheet> {
   late MealSlot? _slot = widget.initialSlot;
   late final TextEditingController _name;
@@ -154,6 +157,16 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
       result.mealName == PersistedLabels.quickEntryName && result.isQuickEntry;
 
   bool _prefilled = false;
+  Object? _prefilledValues;
+
+  // The form shows rounded values per 100 g. A rename must not recalculate
+  // the meal from those fields or discard its components and source.
+  Object get _portionValues => _quick
+      ? (_kcalTotal.text, _proteinTotal.text, _carbsTotal.text, _fatTotal.text)
+      : (_grams.text, _kcal100.text, _protein.text, _carbs.text, _fat.text);
+
+  MealAnalysisResult? get _originalPortion =>
+      _prefilledValues == _portionValues ? widget.initial : null;
 
   /// Numbers of [ManualMealSheet.initial] in the user's decimal style; needs
   /// the locale, hence here and not in [initState].
@@ -174,6 +187,7 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
       _proteinTotal.text = _zahlText(_gramm(initial.protein), locale);
       _carbsTotal.text = _zahlText(_gramm(initial.carbs), locale);
       _fatTotal.text = _zahlText(_gramm(initial.fat), locale);
+      _prefilledValues = _portionValues;
       return;
     }
     final dichte =
@@ -189,6 +203,7 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
     _protein.text = pro100(initial.proteinPer100G, initial.protein);
     _carbs.text = pro100(initial.carbsPer100G, initial.carbs);
     _fat.text = pro100(initial.fatPer100G, initial.fat);
+    _prefilledValues = _portionValues;
   }
 
   /// A stored macro text ("12,5 g", "-" for unknown) as a number.
@@ -214,7 +229,12 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
   /// preview line hang live on the field content.
   TextEditingController _feld([String start = '']) {
     final controller = TextEditingController(text: start);
-    controller.addListener(() => setState(() {}));
+    var previous = start;
+    controller.addListener(() {
+      if (previous == controller.text) return;
+      previous = controller.text;
+      setState(() => _saveFailure = null);
+    });
     return controller;
   }
 
@@ -318,7 +338,8 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
         _gramsFehler == null &&
         _makroFehler(_protein) == null &&
         _makroFehler(_carbs) == null &&
-        _makroFehler(_fat) == null;
+        _makroFehler(_fat) == null &&
+        _portionOverflow == null;
   }
 
   int? _zahlOderNull(TextEditingController controller) =>
@@ -336,23 +357,54 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
     final kcal100 = _zahlOderNull(_kcal100);
     final gramm = _zahlOderNull(_grams);
     if (kcal100 == null || gramm == null) return null;
-    return clampMealCaloriesKcal(kcal100 * gramm / 100);
+    return _originalPortion?.caloriesKcal ?? (kcal100 * gramm / 100).round();
+  }
+
+  MealTotalOverflow? get _portionOverflow {
+    if (_quick || _originalPortion != null) return null;
+    final kcal = _vorschauKcal;
+    if (kcal == null) return null;
+    final grams = _zahlOderNull(_grams)!;
+    return MealTotalOverflow.forPortion(
+      kcal: kcal,
+      macrosG: [
+        for (final field in [_protein, _carbs, _fat])
+          if (_makroFehler(field) == null)
+            (_makroOderNull(field) ?? 0) * grams / 100,
+      ],
+    );
   }
 
   bool _saving = false;
+  _SaveFailure? _saveFailure;
+  final _failureKey = GlobalKey();
 
   Future<void> _save() async {
     if (!_isValid || _saving) return;
-    final result = _quick ? _schnellErgebnis() : _ergebnis();
+    final entered = _quick ? _schnellErgebnis() : _ergebnis();
+    final result = _originalPortion?.withMealName(entered.mealName) ?? entered;
     setState(() => _saving = true);
-    final saved = await tryPersistChange(context, () async {
+    try {
       await widget.onSave?.call(result);
-    });
+    } catch (error) {
+      if (!mounted) return;
+      // The parent sheet's toast is covered by this form.
+      setState(() {
+        _saving = false;
+        _saveFailure = error is FavoriteMealConflict
+            ? _SaveFailure.conflict
+            : _SaveFailure.local;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final note = _failureKey.currentContext;
+        if (note != null) Scrollable.ensureVisible(note, alignment: 0.5);
+      });
+      return;
+    }
     if (!mounted) return;
     setState(() => _saving = false);
-    if (!saved) return;
     HapticFeedback.selectionClick();
-    Navigator.of(context).pop(result);
+    finishOwnRoute(context, result);
   }
 
   /// Builds the result from [MealAnalysisResult.manualEntry] and only patches
@@ -388,10 +440,7 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
       sourceLabel: basis.sourceLabel,
       barcode: basis.barcode,
       brand: basis.brand,
-      // Every 0 here is computed from typed label values, a measurement: a
-      // small portion of a low-density food rounds to 0 kcal too. Without the
-      // marker it read as the legacy "unknown" sentinel and was refused.
-      explicitZeroKcal: basis.caloriesKcal == 0,
+      explicitZeroKcal: basis.explicitZeroKcal,
       // Kept, so a reused portion rescales from the label, not the rounding.
       proteinPer100G: _makroOderNull(_protein),
       carbsPer100G: _makroOderNull(_carbs),
@@ -407,12 +456,18 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
     carbsG: _makroOderNull(_carbsTotal),
     fatG: _makroOderNull(_fatTotal),
     barcode: widget.barcode,
+    servings: widget.initial?.hasNoPortionWeight == true
+        ? widget.initial!.effectiveServings
+        : null,
   );
 
   void _setQuick(bool quick) {
     if (quick == _quick) return;
     HapticFeedback.selectionClick();
-    setState(() => _quick = quick);
+    setState(() {
+      _quick = quick;
+      _saveFailure = null;
+    });
   }
 
   @override
@@ -425,7 +480,9 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
     final t = context.t;
     final l10n = context.l10n;
     final mediaQuery = MediaQuery.of(context);
-    final vorschau = _vorschauKcal;
+    final overflow = _portionOverflow;
+    final vorschau = overflow == null ? _vorschauKcal : null;
+    final original = _originalPortion;
     // showEatovaSheet supplies ground, edge, keyboard inset and the safe-area
     // height cap (five input fields: the keyboard is practically always open).
     return Column(
@@ -596,7 +653,7 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
                       label: l10n.foodAddItemWeightLabel,
                       unit: 'g',
                       numeric: true,
-                      errorText: _gramsFehler,
+                      errorText: _gramsFehler ?? overflow?.hint(l10n),
                       onBrand: true,
                     ),
                     if (vorschau != null) ...[
@@ -632,9 +689,9 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
                         runSpacing: 12,
                         children: [
                           for (final nutrient in [
-                            (l10n.todayMacroProtein, _protein),
-                            (l10n.todayMacroCarbs, _carbs),
-                            (l10n.todayMacroFat, _fat),
+                            (l10n.todayMacroProtein, _protein, original?.protein),
+                            (l10n.todayMacroCarbs, _carbs, original?.carbs),
+                            (l10n.todayMacroFat, _fat, original?.fat),
                           ])
                             Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -646,10 +703,11 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
                                 const SizedBox(height: 4),
                                 Text(
                                   _makroFehler(nutrient.$2) == null
-                                      ? MealAnalysisResult.macroForGrams(
-                                          _makroOderNull(nutrient.$2),
-                                          _zahlOderNull(_grams)!,
-                                        )
+                                      ? nutrient.$3 ??
+                                            MealAnalysisResult.macroForGrams(
+                                              _makroOderNull(nutrient.$2),
+                                              _zahlOderNull(_grams)!,
+                                            )
                                       : '—',
                                   style: AppType.ui(
                                     15,
@@ -667,6 +725,19 @@ class _ManualMealSheetState extends State<ManualMealSheet> {
               ),
               ],
               const SizedBox(height: 14),
+              if (_saveFailure case final failure?) ...[
+                SignalNote(
+                  failure == _SaveFailure.conflict
+                      ? l10n.foodFavoriteConflict
+                      : l10n.commonLocalSaveFailed,
+                  key: _failureKey,
+                  icon: AppIcons.error,
+                  tone: t.danger,
+                  boxed: true,
+                  liveRegion: true,
+                ),
+                const SizedBox(height: 12),
+              ],
               // onTap == null is the lock signal and the visible disabled
               // state.
               PrimaryActionButton(

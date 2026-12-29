@@ -35,25 +35,25 @@ const String _sheetPfad = 'lib/src/widgets/meal/meal_widgets_adjust.dart';
 // The running sheet
 // ---------------------------------------------------------------------------
 
-/// One component with a consistent density, so nothing in the sheet depends on
-/// the numbers this suite types.
+/// At 100 kcal and at most 10 g per macro per 100 g the largest legal
+/// weight fits both the energy and nutrient caps.
 const _einPosten = MealAnalysisResult(
-  mealName: 'Nussmus',
-  caloriesKcal: 521,
+  mealName: 'Reis',
+  caloriesKcal: 100,
   estimatedGrams: 100,
-  kcalPer100G: 521,
-  protein: '20 g',
-  carbs: '12 g',
-  fat: '45 g',
+  kcalPer100G: 100,
+  protein: '4 g',
+  carbs: '9 g',
+  fat: '5 g',
   confidence: 'Mittel',
   portionNotes: 'Testposten.',
   sourceLabel: 'Foto-KI',
   items: [
     MealComponent(
-      name: 'Nussmus',
+      name: 'Reis',
       grams: 100,
-      caloriesKcal: 521,
-      kcalPer100G: 521,
+      caloriesKcal: 100,
+      kcalPer100G: 100,
     ),
   ],
 );

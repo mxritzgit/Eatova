@@ -82,6 +82,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
   final Set<String> _savedSlugs = {};
   final Set<String> _editedCandidates = {};
   RecipeImportResult? _result;
+  String? _resultText;
   RecipeImportCandidate? _selected;
   FitnessRecipe? _lastSaved;
   String? _savedText;
@@ -232,6 +233,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
     setState(() {
       _loading = true;
       _error = null;
+      _result = null;
       _limit = null;
       _tooLongText = null;
       _showInput = false;
@@ -245,6 +247,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
       if (!mounted || !_checkSession()) return;
       setState(() {
         _result = result;
+        _resultText = text;
         _drafts.clear();
         _editedCandidates.clear();
         _slugs.clear();
@@ -277,6 +280,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
         if (error is RecipeImportException &&
             error.failure == RecipeImportFailure.sourceTooLong) {
           _tooLongText = text;
+          _error = null;
         }
         _showInput = true;
       });
@@ -463,7 +467,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
           message,
           icon: AppIcons.filled(AppIcons.bookmarkAdded),
         );
-        Navigator.of(context).pop(recipe);
+        finishOwnRoute(context, recipe);
       } else {
         setState(() {
           _savedSlugs.add(slug);
@@ -486,26 +490,47 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
     }
   }
 
-  Future<void> _close() async {
-    if (_saving || _askingToDiscard) return;
-    if (_hasUserChanges) {
-      _askingToDiscard = true;
-      final discard = await confirmDiscardChanges(
+  Future<bool> _confirmDiscard() async {
+    if (_askingToDiscard) return false;
+    _askingToDiscard = true;
+    try {
+      return await confirmDiscardChanges(
         context,
         body: context.l10n.recipesDiscardChangesBody,
         confirmKey: const ValueKey('recipe-import-discard'),
         keepKey: const ValueKey('recipe-import-keep-editing'),
       );
+    } finally {
       _askingToDiscard = false;
-      if (!mounted || !discard) return;
     }
-    if (mounted) Navigator.of(context).pop(_lastSaved);
+  }
+
+  Future<void> _changeSource() async {
+    if (_busy || _askingToDiscard) return;
+    // Returning to the input leaves no path back to the current drafts.
+    if (_editedCandidates.isNotEmpty && !await _confirmDiscard()) return;
+    if (!mounted) return;
+    setState(() {
+      _editedCandidates.clear();
+      _drafts.clear();
+      _showInput = true;
+    });
+    _scrollToTop();
+  }
+
+  Future<void> _close() async {
+    if (_saving || _askingToDiscard) return;
+    if (_hasUserChanges && !await _confirmDiscard()) return;
+    if (mounted) finishOwnRoute(context, _lastSaved);
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final t = context.t;
+    final error = _showInput && _textTooLong
+        ? l10n.recipeImportSourceTooLong
+        : _error;
     final compactTitle =
         MediaQuery.sizeOf(context).width < 360 &&
         MediaQuery.textScalerOf(context).scale(24) > 32;
@@ -529,7 +554,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_error != null) ...[
+          if (error != null) ...[
             _Notice(
               icon: AppIcons.error,
               iconColor: t.danger,
@@ -537,7 +562,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
               child: Semantics(
                 liveRegion: true,
                 child: Text(
-                  _error!,
+                  error,
                   key: const ValueKey('recipe-import-error'),
                   style: AppType.ui(14, color: t.ink, height: 1.45),
                 ),
@@ -679,14 +704,15 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
   Widget _input(BuildContext context) {
     final l10n = context.l10n;
     final t = context.t;
-    final status = _result?.status;
+    // A previous caption's diagnosis does not apply to a new paste.
+    final result = _text.text.trim() == _resultText ? _result : null;
     final notice = _linkOnly
         ? l10n.recipeImportLinkUnsupported
-        : _result?.sourceUnavailable == true
+        : result?.sourceUnavailable == true
         ? l10n.recipeImportSourceUnavailable
-        : status == RecipeImportStatus.needsText
+        : result?.status == RecipeImportStatus.needsText
         ? l10n.recipeImportNeedsText
-        : status == RecipeImportStatus.noRecipe
+        : result?.status == RecipeImportStatus.noRecipe
         ? l10n.recipeImportNoRecipe
         : null;
     return Column(
@@ -745,7 +771,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
           // Too much recipe content is final: no retry offer, and the same
           // text cannot be sent again until it changes. A spent tier quota
           // holds no matter the text.
-          label: _error == null || _tooLongText != null
+          label: _error == null
               ? l10n.recipeImportAnalyze
               : l10n.recipeImportRetry,
           icon: AppIcons.search,
@@ -859,10 +885,7 @@ class _RecipeImportSheetState extends State<RecipeImportSheet> {
             label: l10n.recipeImportChangeText,
             icon: AppIcons.editNote,
             tone: SoftPillTone.neutral,
-            onTap: () {
-              setState(() => _showInput = true);
-              _scrollToTop();
-            },
+            onTap: _changeSource,
           ),
         ),
         if (_lastSaved != null) ...[

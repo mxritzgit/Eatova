@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../l10n/l10n.dart';
 import '../../theme/app_tokens.dart';
 import '../../widgets/design/design.dart';
 
@@ -134,4 +135,99 @@ class TrainingStartButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       PrimaryActionButton(label: label, icon: icon, onTap: onPressed);
+}
+
+/// A separate action from Start. The exercise list can show a still of
+/// the movement in place of the generic demo glyph.
+class TrainingDemoButton extends StatelessWidget {
+  const TrainingDemoButton({
+    super.key,
+    required this.exercise,
+    required this.onTap,
+    this.showLabel = false,
+    this.thumbnail,
+    this.icon,
+  }) : assert(!showLabel || thumbnail == null);
+
+  final String exercise;
+  final VoidCallback? onTap;
+  final bool showLabel;
+  final Widget? thumbnail;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final label = l.trainingExerciseDemoFor(exercise);
+    if (thumbnail case final pose?) {
+      final t = context.t;
+      return Semantics(
+        container: true,
+        button: true,
+        enabled: onTap != null,
+        label: label,
+        child: Tooltip(
+          message: label,
+          excludeFromSemantics: true,
+          child: Material(
+            color: t.accentTint,
+            borderRadius: BorderRadius.circular(rControl),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              child: ExcludeSemantics(
+                child: SizedBox.square(
+                  dimension: IconButtonSize.large.target,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsetsDirectional.fromSTEB(
+                          kSpace4,
+                          kSpace4,
+                          kSpace8,
+                          kSpace4,
+                        ),
+                        child: pose,
+                      ),
+                      PositionedDirectional(
+                        bottom: 2,
+                        end: 2,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: t.surf,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            AppIcons.playArrow,
+                            color: t.accentText,
+                            size: AppIconSize.button,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (showLabel) {
+      return SoftPillButton(
+        label: l.trainingExerciseDemo,
+        semanticLabel: label,
+        icon: AppIcons.exerciseDemo,
+        onTap: onTap,
+      );
+    }
+    return AppIconButton(
+      icon: icon ?? AppIcons.exerciseDemo,
+      semanticLabel: label,
+      tone: icon == null ? IconButtonTone.accent : IconButtonTone.plain,
+      size: IconButtonSize.compact,
+      onTap: onTap,
+    );
+  }
 }

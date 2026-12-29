@@ -144,7 +144,11 @@ Future<HomeStore> pumpSignedIn(
 
 /// Logs the fake Salami (252 kcal) into [slot] through the add sheet.
 Future<void> logSalami(WidgetTester tester, String slot) async {
-  await tester.tap(find.byKey(ValueKey('food-slot-add-$slot')));
+  final addSlot = find.byKey(ValueKey('food-slot-add-$slot'));
+  await tester.ensureVisible(addSlot);
+  await settleFrames(tester);
+  expect(addSlot.hitTestable(), findsOneWidget);
+  await tester.tap(addSlot);
   await settleFrames(tester);
   await tester.enterText(
     find.byKey(const ValueKey('kcal-product-search-input')),

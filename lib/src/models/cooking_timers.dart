@@ -1,6 +1,6 @@
 /// Cooking times in a preparation step, read for the cooking mode's timer
 /// buttons: "10 Minuten", "10 min", "1 Std.", "1 hour", "1 Std. 30 Min.",
-/// "1,5 Stunden", "1½ hours" and a few spoken forms ("eine halbe Stunde",
+/// "1,5 Stunden", "1½ hours", "1/2 hour" and a few spoken forms ("eine halbe Stunde",
 /// "half an hour").
 ///
 /// German and English units are read in either language, because own and
@@ -90,7 +90,11 @@ class _Time {
     return _Time(
       match.start,
       match.end,
-      Duration(seconds: seconds.round()),
+      // Keep overlong times in the merge, so "24 h 15 min" does not
+      // become a 15 min timer. Never round infinity or overflow Duration.
+      !seconds.isFinite || seconds > maxCookingTimer.inSeconds
+          ? maxCookingTimer + const Duration(seconds: 1)
+          : Duration(seconds: seconds.round()),
       unit,
       range: match.group(2) != null,
     );
@@ -105,8 +109,14 @@ class _Time {
   final bool range;
 }
 
-/// "1,5", "1.5", "1½", "1 ½" or "½".
+/// "1,5", "1.5", "1½", "1 ½", "½", "1/2" or "1 1/2".
 double _value(String text) {
+  if (text.contains('/')) {
+    final parts = text.split('/');
+    final left = parts.first.trim().split(RegExp(r'\s+'));
+    final whole = left.length == 2 ? double.parse(left.first) : 0.0;
+    return whole + double.parse(left.last) / double.parse(parts.last);
+  }
   final compact = text.replaceAll(RegExp(r'\s'), '');
   final fraction = switch (compact.isEmpty ? '' : compact[compact.length - 1]) {
     '½' => 0.5,
@@ -121,7 +131,9 @@ double _value(String text) {
       fraction;
 }
 
-const String _number = r'(?:\d+(?:[.,]\d+)?(?:\s?[½¼¾])?|[½¼¾])';
+// Match the entire fraction so "1/2 hour" never starts a two-hour timer.
+const String _number =
+    r'(?:(?:\d+\s+)?\d+\s*/\s*\d+|\d+(?:[.,]\d+)?(?:\s?[½¼¾])?|[½¼¾])';
 
 // Longer spellings first: an alternation takes the first that matches.
 const String _hours = r'stunden|stunde|std\.?|hours|hour|hrs\.?|hr\.?|h';
@@ -133,7 +145,7 @@ const String _seconds =
 /// clock time ("1:30"), so "10–12 Minuten" never reads as "12 Minuten"; the
 /// unit must end its word ("2 mini peppers", "2 heads").
 final RegExp _numeric = RegExp(
-  r'(?<![\p{L}\p{N}.,:½¼¾–—-])'
+  r'(?<![\p{L}\p{N}.,:/½¼¾–—-])'
   '($_number)'
   r'(\s*(?:[–—-]|bis|to|oder|or)\s*'
   '$_number)?'

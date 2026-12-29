@@ -182,6 +182,23 @@ void main() {
           find.byKey(const ValueKey('coach-input')).hitTestable(),
           findsOneWidget,
         );
+        // A multiline draft, length warning and quota used to push Send
+        // under the keyboard and leave no room to scroll the feedback.
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        final input = find.byKey(const ValueKey('coach-input'));
+        await tester.enterText(input, 'x' * kCoachMaxInputChars);
+        await tester.pumpAndSettle();
+        final send = find.byKey(const ValueKey('coach-send'));
+        expect(send.hitTestable(), findsOneWidget);
+        expect(tester.getRect(send).bottom, lessThanOrEqualTo(568 - 260));
+        expect(input.hitTestable(), findsOneWidget);
+        expect(feedback.hitTestable(), findsOneWidget);
+        expect(tester.getSize(feedback).height, greaterThanOrEqualTo(48));
+        expect(
+          find.byKey(const ValueKey('coach-length-hint')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
         tester.view.viewInsets = FakeViewPadding.zero;
         await tester.pumpAndSettle();
         // The full header (title, status, buttons), not the compact row.

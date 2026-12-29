@@ -4,6 +4,8 @@
 // locked through the training rests' local alert; one from the meal plan
 // ends with "Log as eaten" through the plan.
 
+import 'dart:async';
+
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,9 +15,11 @@ import 'package:eatova/src/app/home_store.dart';
 import 'package:eatova/src/app/timer_alerts_scope.dart';
 import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/fitness_recipe.dart';
+import 'package:eatova/src/models/food_preferences.dart';
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/planned_meal.dart';
 import 'package:eatova/src/screens/recipes/meal_plan_screen.dart';
+import 'package:eatova/src/screens/recipes/recipe_cooking_mode.dart';
 import 'package:eatova/src/screens/recipes/recipes_screen.dart';
 import 'package:eatova/src/services/health_service.dart';
 import 'package:eatova/src/services/notification_service.dart';
@@ -187,6 +191,31 @@ void main() {
     });
   });
 
+  testWidgets('viele Schritte und parallele Timer lassen Platz für den '
+      'aktuellen Schritt', (tester) async {
+    await withClockAt(DateTime(2026, 11, 1, 12), () async {
+      await pumpLocalized(
+        tester,
+        CookingModeScreen(
+          steps: [
+            '10 min, 11 min, 12 min, 13 min, 14 min, 15 min, 16 min, 17 min',
+            ...List.filled(80, 'Rühren.'),
+          ],
+        ),
+        surfaceSize: const Size(320, 568),
+        textScale: 2,
+      );
+      for (var i = 0; i < 8; i++) {
+        await _tap(tester, _key('cooking-timer-start-$i'));
+      }
+      await _tap(tester, _key('cooking-next'));
+      expect(tester.getSize(_key('cooking-pages')).height, greaterThan(100));
+      await _tap(tester, _key('cooking-timer-elsewhere-7'));
+      expect(find.text(deL10n.cookingModeStepOf(1, 81)), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
   testWidgets('aus dem Speiseplan endet er mit „Als gegessen eintragen" über '
       'den Plan und kehrt dorthin zurück', (tester) async {
     await withClock(Clock.fixed(DateTime(2026, 9, 7, 12)), () async {
@@ -198,6 +227,9 @@ void main() {
         emitSnack: h.SnackCapture().call,
       );
       addTearDown(store.dispose);
+      store.profile = store.profile.copyWith(
+        foodAvoidances: const {FoodAvoidance.fish},
+      );
       await store.savePlannedMeal(
         PlannedMeal.create(
           recipe: recipeCatalogEn.firstWhere(
@@ -217,6 +249,7 @@ void main() {
       );
 
       await _tap(tester, _key('meal-plan-open-${plan.id}'));
+      expect(_key('recipe-avoid-hint-${plan.recipe.slug}'), findsOneWidget);
       await _tap(tester, _key('recipe-detail-cook'));
       while (_key('cooking-next').evaluate().isNotEmpty) {
         await _tap(tester, _key('cooking-next'));
@@ -229,6 +262,71 @@ void main() {
       expect(find.byType(RecipeDetailScreen), findsNothing);
       expect(_key('meal-plan-eaten-${plan.id}'), findsOneWidget);
     });
+  });
+
+  testWidgets('beim Eintragen bleibt der Kochmodus bis zur Antwort offen', (
+    tester,
+  ) async {
+    final saving = Completer<bool>();
+    await pumpLocalized(
+      tester,
+      RecipeDetailScreen(
+        recipe: _own('1. Kochen.\n2. Servieren.'),
+        onAddMeal: (_, _) {},
+        onEatPlanned: () => saving.future,
+      ),
+    );
+    await _tap(tester, _key('recipe-detail-cook'));
+    await _tap(tester, _key('cooking-next'));
+    await tester.tap(_key('cooking-eat'));
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_key('cooking-pages'), findsOneWidget);
+    expect(_key('cooking-leave-dialog'), findsNothing);
+    saving.complete(false);
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('cooking-close'));
+    expect(_key('recipe-detail-cook'), findsOneWidget);
+  });
+
+  testWidgets('Eintragen schließt Kochmodus und Detail unter der Erinnerung', (
+    tester,
+  ) async {
+    final saving = Completer<bool>();
+    await pumpLocalized(tester, const Text('Plan'));
+    unawaited(
+      Navigator.of(tester.element(find.text('Plan'))).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => RecipeDetailScreen(
+            recipe: _own('1. Kochen.\n2. Servieren.'),
+            showAddAction: false,
+            onAddMeal: (_, _) {},
+            onEatPlanned: () => saving.future,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('recipe-detail-cook'));
+    await _tap(tester, _key('cooking-next'));
+    await tester.tap(_key('cooking-eat'));
+    await tester.pump();
+    final reminder = showModalBottomSheet<double>(
+      context: tester.element(_key('cooking-pages')),
+      builder: (_) => const Text('Wiegen'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    saving.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Wiegen'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Wiegen'))).pop(72.5);
+    await tester.pumpAndSettle();
+    expect(await reminder, 72.5);
+    expect(_key('cooking-pages'), findsNothing);
+    expect(find.byType(RecipeDetailScreen), findsNothing);
+    expect(find.text('Plan'), findsOneWidget);
   });
 
   testWidgets('ohne mindestens zwei Schritte gibt es keinen Kochmodus', (

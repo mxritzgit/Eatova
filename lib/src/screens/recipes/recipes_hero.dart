@@ -18,7 +18,7 @@ class _HeroModel {
     required this.addLabel,
     required this.onAdd,
     this.opensPlan = false,
-    this.readOnlyDetail = false,
+    this.plannedServings,
   });
 
   final FitnessRecipe recipe;
@@ -43,7 +43,7 @@ class _HeroModel {
 
   /// "View recipe" shows a planned meal's snapshot without its own add
   /// action; the plan entry is logged by the hero only.
-  final bool readOnlyDetail;
+  final double? plannedServings;
 }
 
 /// Crop anchor of the hero photo. Above centre on purpose: the catalog photos
@@ -151,18 +151,16 @@ class _RecipeHeroCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                HeadingSemantics(
+                HeadingSemantics.wrapping(
+                  recipe.displayTitle(l10n),
                   level: 2,
-                  child: Text(
-                    recipe.displayTitle(l10n),
-                    key: const ValueKey('recipe-hero-title'),
-                    style: AppType.display(
-                      24,
-                      weight: FontWeight.w700,
-                      color: t.ink,
-                      letterSpacing: -24 * 0.02,
-                      height: 1.12,
-                    ),
+                  textKey: const ValueKey('recipe-hero-title'),
+                  style: AppType.display(
+                    24,
+                    weight: FontWeight.w700,
+                    color: t.ink,
+                    letterSpacing: -24 * 0.02,
+                    height: 1.12,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -176,15 +174,15 @@ class _RecipeHeroCard extends StatelessWidget {
                           '${_nutritionNumber(model.kcal?.toDouble(), l10n)} '
                           'kcal',
                     ),
-                    // The protein hue on the mark only, the label in text ink.
-                    StatusPill(
-                      key: const ValueKey('recipe-hero-protein'),
-                      label:
-                          '${_nutritionNumber(model.proteinG?.toDouble(), l10n)} '
-                          'g ${l10n.recipesHeroProteinUnit}',
-                      dot: true,
-                      color: t.protein,
-                    ),
+                    if (model.proteinG case final protein?)
+                      StatusPill(
+                        key: const ValueKey('recipe-hero-protein'),
+                        label:
+                            '${_nutritionNumber(protein.toDouble(), l10n)} '
+                            'g ${l10n.recipesHeroProteinUnit}',
+                        dot: true,
+                        color: t.protein,
+                      ),
                   ],
                 ),
                 const SizedBox(height: 12),

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:eatova/src/models/coach_training_proposal.dart';
 import 'package:eatova/src/models/training_plan.dart';
+import 'package:eatova/src/screens/training/player/player_rest_bar.dart';
 import 'package:eatova/src/screens/training/training_exercise_list.dart';
 import 'package:eatova/src/screens/training/training_plan_editor.dart';
 import 'package:eatova/src/screens/training/training_screen.dart';
@@ -97,6 +98,41 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(_fonts);
 
+  testWidgets('German rest controls fit on one line at 390 px', (tester) async {
+    void noop() {}
+    await pumpLocalized(
+      tester,
+      PlayerRestBar(
+        rest: PlayerRestState(
+          seconds: 15,
+          running: true,
+          nextExercise: 'Plank',
+          nextSet: 2,
+          alertsOff: false,
+          enabled: true,
+          onShorter: noop,
+          onLonger: noop,
+          onSkip: noop,
+          onResume: noop,
+          alertsAsk: false,
+          onAlertsOff: noop,
+        ),
+        onExpand: noop,
+      ),
+      surfaceSize: const Size(390, 844),
+    );
+    final label = tester.renderObject<RenderParagraph>(
+      find.text('Pause überspringen'),
+    );
+    expect(
+      label.size.width,
+      greaterThanOrEqualTo(label.getMaxIntrinsicWidth(double.infinity) - 0.5),
+    );
+    final plus = find.byKey(const ValueKey('training-timer-rest-plus'));
+    final skip = find.byKey(const ValueKey('training-timer-skip-rest'));
+    expect(tester.getCenter(plus).dy, tester.getCenter(skip).dy);
+  });
+
   testWidgets('actual fonts keep Training on one line at 320 and 2x', (
     tester,
   ) async {
@@ -121,8 +157,10 @@ void main() {
       ),
       hasLength(1),
     );
+    final create = find.byKey(const ValueKey('training-create'));
+    expect(tester.widget<HeaderIconButton>(create).tone, HeaderIconTone.neutral);
     expect(
-      tester.getTopLeft(find.byKey(const ValueKey('training-create'))).dy,
+      tester.getTopLeft(create).dy,
       greaterThan(tester.getBottomLeft(find.text('Training')).dy),
     );
     final chooser = find.byKey(const ValueKey('training-quick-workouts'));
@@ -315,6 +353,15 @@ void main() {
       );
       expect(text.top, greaterThanOrEqualTo(viewport.top));
       expect(text.bottom, lessThanOrEqualTo(save.top));
+      await tester.enterText(field, '');
+      final submit = find.byKey(const ValueKey('training-editor-save'));
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(find.text('Prüfe die markierten Felder.'), findsOneWidget);
+      await tester.ensureVisible(editable);
+      await tester.pumpAndSettle();
+      expect(editable.hitTestable(), findsOneWidget);
+      expect(submit.hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

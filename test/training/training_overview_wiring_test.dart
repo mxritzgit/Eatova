@@ -739,6 +739,16 @@ void main() {
       expect(find.text('Your workout is ready to continue.'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('training-resume')));
       expect((resumed, started), (1, 0));
+
+      // Offline, the plan list may be unavailable even though the store
+      // restored a complete checkpoint.
+      await _pumpScreen(
+        tester,
+        _screen(plans: const [], active: true, resume: () => resumed++),
+      );
+      await _tapScreen(tester, 'training-resume');
+      expect(resumed, 2);
+      expect(find.byKey(const ValueKey('training-plan-menu')), findsNothing);
     });
 
     testWidgets('adjust: Delete asks first and passes the plan id', (
@@ -769,6 +779,39 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('training-delete-confirm')));
       await tester.pumpAndSettle();
       expect(deleted, [plan.id]);
+    });
+
+    testWidgets('a delete confirmation cannot remove a readopted plan', (
+      tester,
+    ) async {
+      final original = TrainingPlan(id: 'coach_first', proposal: plan.proposal);
+      final current = ValueNotifier(original);
+      addTearDown(current.dispose);
+      final deleted = <String>[];
+      await pumpLocalized(
+        tester,
+        ValueListenableBuilder<TrainingPlan>(
+          valueListenable: current,
+          builder: (_, value, _) => _screen(
+            plans: [value],
+            delete: (id) async {
+              deleted.add(id);
+              return SyncDelivery.delivered;
+            },
+          ),
+        ),
+        locale: const Locale('en'),
+        surfaceSize: const Size(390, 844),
+        settle: true,
+      );
+      await _tapScreen(tester, 'training-plan-menu');
+      await tester.tap(find.text('Delete plan'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('${plan.title}\n'), findsOneWidget);
+      current.value = original.copyWith(incarnation: 1);
+      await tester.pumpAndSettle();
+      await _tapScreen(tester, 'training-delete-confirm');
+      expect(deleted, isEmpty);
     });
 
     testWidgets('Review adoption opens the review of the selected conflict', (

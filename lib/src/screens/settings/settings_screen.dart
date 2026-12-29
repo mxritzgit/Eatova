@@ -1266,7 +1266,8 @@ class _DeleteAccountSheetState extends State<_DeleteAccountSheet> {
     // The scroller lives in [SheetScaffold] itself: large system fonts can
     // overflow any sheet, not just this one.
     return CommitDismissGuard(
-      pending: _busy && !ersterSchritt,
+      // Leaving during the first request strands an already-sent code.
+      pending: _busy,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[

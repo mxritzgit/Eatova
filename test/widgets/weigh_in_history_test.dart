@@ -6,6 +6,7 @@
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eatova/src/models/user_profile.dart';
@@ -49,7 +50,7 @@ WeightLog _log() => WeightLog(
     WeightLogEntry(timestamp: DateTime(2026, 10, 14, 7, 5), weightKg: 81.0),
     WeightLogEntry(
       timestamp: DateTime(2026, 10, 16, 7, 10),
-      weightKg: 80.0,
+      weightKg: 80.04,
       id: _older,
     ),
     WeightLogEntry(
@@ -141,6 +142,21 @@ void main() {
     expect(weighins.updated.last, (_newer, 79.5, DateTime(2026, 10, 16, 6, 45)));
   }));
 
+  testWidgetsRobust('a screen reader can change the day without rounding the weight', (tester) => withClockAt(_noon, () async {
+    final semantics = tester.ensureSemantics();
+    final weighins = _Weighins(_log());
+    await _pumpCard(tester, weighins);
+    await _tapVisible(tester, find.byKey(const ValueKey('weigh-in-history-open')));
+
+    final row = find.semantics.byLabel(RegExp('07:10'));
+    tester.semantics.performAction(row, SemanticsAction.tap);
+    await tester.pumpAndSettle();
+    await _tapVisible(tester, _day(2));
+    await _tapVisible(tester, find.byKey(const ValueKey('profile-weight-save')));
+    expect(weighins.updated.single, (_older, 80.04, DateTime(2026, 10, 17, 7, 10)));
+    semantics.dispose();
+  }));
+
   testWidgetsRobust('delete removes the row from the open history', (tester) => withClockAt(_noon, () async {
     final weighins = _Weighins(_log());
     await _pumpCard(tester, weighins);
@@ -168,6 +184,8 @@ void main() {
 
     await _tapVisible(tester, find.byKey(const ValueKey('profile-log-weight')));
     await _tapVisible(tester, _day(1));
+    expect(find.text('Jetzt'), findsNothing);
+    expect(find.text('12:00'), findsOneWidget);
     await _tapVisible(tester, find.byKey(const ValueKey('profile-weight-save')));
     final now = clock.now();
     final (kg, at) = weighins.logged.last;

@@ -329,10 +329,20 @@ void main() {
       'D5: Sheet nach unten ziehen bei ungespeicherter Aenderung fragt nach',
       (WidgetTester tester) async {
     final capture = _EditCapture();
-    await _openSheet(tester, capture);
-
-    await tester.tap(find.byKey(const ValueKey('edit-slot-select-lunch')));
+    await _openSheet(
+      tester,
+      capture,
+      surfaceSize: const Size(320, 568),
+      textScale: 1.4,
+    );
+    final slot = find.byKey(const ValueKey('edit-slot-select-lunch'));
+    await tester.ensureVisible(slot);
     await tester.pumpAndSettle();
+    // Activating the discard guard must not rebuild the scrolled form.
+    final top = tester.getTopLeft(slot).dy;
+    await tester.tap(slot);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(slot).dy, closeTo(top, 1));
 
     // Drag on the header, above the scroll area, where the BottomSheet's
     // drag-to-dismiss applies.

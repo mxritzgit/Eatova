@@ -123,6 +123,9 @@ mixin _HomeStoreMealsPart
         });
     }
     _applyPendingOpsToState();
+    // A capped boot can require a second read for today, too. Publish the
+    // counters after pending edits and deletes have been applied.
+    _refreshTodayMealTotals();
   }
 
   // --- Meals ----------------------------------------------------------------
@@ -204,8 +207,7 @@ mixin _HomeStoreMealsPart
 
   void _refreshMealTotals() {
     _invalidateTrendWindow();
-    dailyConsumedKcal = consumedKcalForFoodDate(clock.now());
-    macroProgress = macroProgressForFoodDate(clock.now());
+    _refreshTodayMealTotals();
   }
 
   Future<void> updateLoggedMealResult(
@@ -273,7 +275,10 @@ mixin _HomeStoreMealsPart
     if (result == null && slot == null && !dayChanged) return previous;
 
     HapticFeedback.lightImpact();
-    await _applyLoggedMealDetails(updated, recordDay: tracksTarget);
+    final changedRecent = await _applyLoggedMealDetails(
+      updated,
+      recordDay: tracksTarget,
+    );
     final message = dayChanged
         ? _l10n.mealMovedTo(_moveDayLabel(updated.loggedAt))
         : _l10n.mealUpdated;
@@ -283,7 +288,9 @@ mixin _HomeStoreMealsPart
       tone: SnackTone.positive,
       action: SnackBarAction(
         label: _l10n.commonUndo,
-        onPressed: () => _undoMutation(() => _revertLoggedMealUpdate(previous)),
+        onPressed: () => _undoMutation(
+          () => _revertLoggedMealUpdate(previous, changedRecent),
+        ),
       ),
     );
     return updated;
@@ -292,16 +299,24 @@ mixin _HomeStoreMealsPart
   /// Undo of the edit sheet: restores the previous meal state via the same
   /// outbox-safe upsert. No-op if the meal was deleted meanwhile. The streak
   /// is NOT rolled back (no server decrement, see updateLoggedMealDetails).
-  Future<void> _revertLoggedMealUpdate(LoggedMeal previous) =>
-      _applyLoggedMealDetails(previous);
+  Future<void> _revertLoggedMealUpdate(
+    LoggedMeal previous,
+    bool changedRecent,
+  ) async {
+    // An old meal may have fallen out of recents. Undoing its correction
+    // must not rename the unrelated food that now matches the meal.
+    await _applyLoggedMealDetails(previous, mirrorRecent: changedRecent);
+  }
 
   /// Shared apply core of update + undo: replaces the row, restores the server
   /// order, recomputes TODAY's counters/macros (a move can affect today even
   /// while another day is shown), mirrors into the LocalCache and syncs as an
   /// idempotent upsert. [recordDay] also tracks the meal's new day.
-  Future<void> _applyLoggedMealDetails(
+  /// Returns whether a recent was also updated.
+  Future<bool> _applyLoggedMealDetails(
     LoggedMeal updated, {
     bool recordDay = false,
+    bool mirrorRecent = true,
   }) async {
     final before = loggedMeals.where((m) => m.id == updated.id).firstOrNull;
     if (before == null) {
@@ -334,11 +349,10 @@ mixin _HomeStoreMealsPart
       // reminder's text is planned from.
       _replanIfToday([before, updated]);
     }
-    if (!identical(before.result, updated.result)) {
-      await _serializeFavoriteMutation(
-        () => _takePortionIntoRecent(before.result, updated.result),
-      );
-    }
+    if (!mirrorRecent || identical(before.result, updated.result)) return false;
+    return _serializeFavoriteMutation(
+      () => _takePortionIntoRecent(before.result, updated.result),
+    );
   }
 
   /// FOOD-7: a re-portioned meal's auto-recent takes the new portion, the
@@ -347,65 +361,68 @@ mixin _HomeStoreMealsPart
   /// favorite keeps its stored portion (as [toggleFavorite] does), and a
   /// recent that already left the list is not brought back. The recent is
   /// the one that stood for the [previous] values, so a changed total still
-  /// finds it, and a rename moves its key ([_rewriteFavorite]). An own
+  /// finds it. A rename keeps its key ([_rewriteFavorite]). An own
   /// product takes the correction even pinned, as a log does (E5).
-  Future<void> _takePortionIntoRecent(
+  Future<bool> _takePortionIntoRecent(
     MealAnalysisResult previous,
     MealAnalysisResult result,
   ) async {
     final old = FavoriteMeal.findFor(favorites, previous);
-    if (old == null || identical(old.result, result)) return;
-    if (old.pinned && !result.isOwnProduct) return;
-    await _rewriteFavorite(
+    if (old == null || identical(old.result, result)) return false;
+    if (old.pinned && !result.isOwnProduct) return false;
+    final written = await _rewriteFavorite(
       old,
       FavoriteMeal.keepImage(result, old.result),
-      overwritePinned: false,
+      explicitEdit: false,
     );
+    return !identical(written, old);
   }
 
   /// Gives the favorite [old] the result [next] in one commit; pin and date
   /// stay. Returns the entry as stored.
   ///
-  /// A rename changes the natural key ([FavoriteMeal.idFor]), so the entry
-  /// moves and its old row is deleted: onto the entry that already stands
-  /// for [next], merged into it, else onto a fresh key. A pinned entry it
-  /// meets keeps what the user saved unless [overwritePinned] (an explicit
-  /// edit of a favorite); the moving recent then just goes.
+  /// A diary correction and its undo must not merge two saved foods:
+  /// undo only carries the edited meal's old value.
   Future<FavoriteMeal> _rewriteFavorite(
     FavoriteMeal old,
     MealAnalysisResult next, {
-    required bool overwritePinned,
+    required bool explicitEdit,
   }) async {
     final others = [
       for (final f in favorites)
         if (f.id != old.id) f,
     ];
-    final moves =
+    final naturalKeyChanged =
         FavoriteMeal.canonicalId(FavoriteMeal.idFor(next)) !=
         FavoriteMeal.canonicalId(FavoriteMeal.idFor(old.result));
-    final target = moves ? FavoriteMeal.findFor(others, next) : null;
-    final FavoriteMeal written;
-    if (target != null &&
-        target.pinned &&
-        !old.pinned &&
-        !overwritePinned &&
-        !next.isOwnProduct) {
-      written = target;
-    } else {
-      written = FavoriteMeal(
-        id: !moves
-            ? old.id
-            : target?.id ?? FavoriteMeal.freshIdFor(others, next),
-        result: next,
-        addedAt: target != null && target.addedAt.isAfter(old.addedAt)
-            ? target.addedAt
-            : old.addedAt,
-        pinned: old.pinned || (target?.pinned ?? false),
-      );
+    // Same-name rows can already overlap in energy. Block only a tie:
+    // unpinning one would then risk toggling the other.
+    final tied = others.any((f) => FavoriteMeal.sameLookup(f.result, next));
+    if (explicitEdit && tied) throw const FavoriteMealConflict();
+    // The correction switched to a food already represented by another
+    // row. Rewriting either row would hide a pin or lose a recent on undo.
+    if (!explicitEdit &&
+        (tied ||
+            (naturalKeyChanged && FavoriteMeal.findFor(others, next) != null))) {
+      return old;
     }
+    // A name key that looks free may belong to a pin outside the boot
+    // window or missing from the offline cache. Recents and pins both
+    // keep their row; findFor matches the new name by content.
+    final nameBased =
+        (old.result.barcode?.isEmpty ?? true) &&
+        (next.barcode?.isEmpty ?? true);
+    final written = FavoriteMeal(
+      id: !naturalKeyChanged || nameBased
+          ? old.id
+          : FavoriteMeal.freshIdFor(others, next),
+      result: next,
+      addedAt: old.addedAt,
+      pinned: old.pinned,
+    );
     await _commitSyncIntents(
       [
-        if (!identical(written, target)) SyncOp.favoriteUpsert(written),
+        SyncOp.favoriteUpsert(written),
         if (written.id != old.id) SyncOp.favoriteDelete(old.id),
       ],
       publish: () {
@@ -422,8 +439,8 @@ mixin _HomeStoreMealsPart
   }
 
   /// "Bearbeiten" in the favorites: saves [result] into the favorite [id]
-  /// without logging anything. Pin and last use stay; a rename moves the
-  /// key. Returns the key the favorite is stored under now, for an undo.
+  /// without logging anything. Pin, last use and the row key survive a
+  /// rename. Returns the stored key for an undo.
   Future<String> updateFavorite(String id, MealAnalysisResult result) =>
       _serializeFavoriteMutation(() async {
         final old = favorites.where((f) => f.id == id).firstOrNull;
@@ -431,7 +448,7 @@ mixin _HomeStoreMealsPart
         final written = await _rewriteFavorite(
           old,
           FavoriteMeal.keepImage(result, old.result),
-          overwritePinned: true,
+          explicitEdit: true,
         );
         HapticFeedback.selectionClick();
         return written.id;

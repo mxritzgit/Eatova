@@ -69,6 +69,29 @@ void main() {
     expect(text, isNot(contains(deL10n.recipesNoPreparationYet)));
   });
 
+  test('beim Teilen bleibt der Portionsbezug der Freitextmengen erhalten', () {
+    final recipe = _own(ingredients: '400 g Reis').withIngredientsBasis(4);
+    expect(
+      recipeAsPlainText(recipe, deL10n),
+      contains('${deL10n.recipeIngredientsForServings(1)}\n100 g Reis'),
+    );
+    final original = recipe.copyWith(
+      ingredients: '400 g Reis\nEine Handvoll Kräuter',
+      categories: [
+        ...recipe.categories,
+        recipeNutritionBasisPendingCategory,
+        for (final field in recipeNutritionFields)
+          '$recipeNutritionKnownPrefix$field',
+      ],
+    );
+    final text = recipeAsPlainText(original, deL10n);
+    expect(
+      text,
+      contains('${deL10n.recipeIngredientsOriginalBatch(4)}\n400 g Reis'),
+    );
+    expect(text, isNot(contains('520 kcal')));
+  });
+
   test('gewogene Zutaten stehen mit Gramm da, für geplante Portionen '
       'umgerechnet', () {
     final recipe = _own(
@@ -90,13 +113,36 @@ void main() {
     final text = recipeAsPlainText(recipe, deL10n);
     expect(text, contains('\nZutaten\n75 g Reis\nSalz\n'));
     expect(text, endsWith('\nZubereitung\nKochen.'));
+    final batch = recipe.copyWith(batchServings: 4, ingredients: '200 ml Brühe');
+    final original = deL10n.recipeIngredientsOriginalUnknown;
+    expect(
+      recipeAsPlainText(batch, deL10n),
+      contains('${deL10n.recipeIngredientsOriginalBatch(4)}\n75 g Reis'),
+    );
+    expect(
+      recipeAsPlainText(batch, deL10n, servings: 1),
+      contains('18,75 g Reis\n$original\n200 ml Brühe'),
+    );
     // Shared from a meal planned for two: what the detail shows.
     expect(
       recipeAsPlainText(recipe, deL10n, servings: 2),
       contains(
         '\nZutaten\n${deL10n.recipeIngredientsForServings(2)}\n'
-        '150 g Reis\nSalz\n',
+        '150 g Reis\n$original\nSalz\n',
       ),
+    );
+    final spice = _own(
+      structured: [
+        RecipeIngredient(
+          name: 'Safran',
+          grams: 0.01,
+          per100g: const RecipeNutrition(),
+        ),
+      ],
+    ).copyWith(batchServings: 100);
+    expect(
+      recipeAsPlainText(spice, deL10n, servings: 1),
+      contains('0,0001 g Safran'),
     );
   });
 

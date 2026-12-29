@@ -289,7 +289,12 @@ class FoodDaySummaryCard extends StatelessWidget {
         consumed.proteinMissing,
         t.protein,
       ),
-      (l10n.todayMacroCarbs, consumed.carbsG, consumed.carbsMissing, t.carbs),
+      (
+        l10n.foodMacroTileCarbsLabel,
+        consumed.carbsG,
+        consumed.carbsMissing,
+        t.carbs,
+      ),
       (l10n.todayMacroFat, consumed.fatG, consumed.fatMissing, t.fat),
     ];
     final missing = loading ? 0 : consumed.entriesMissingMacros;
@@ -355,6 +360,9 @@ class FoodDaySummaryCard extends StatelessWidget {
                       for (final (label, grams, unknown, color) in macros)
                         _LegendItem(
                           label: label,
+                          semanticLabel: label == l10n.foodMacroTileCarbsLabel
+                              ? l10n.todayMacroCarbs
+                              : null,
                           value: loading
                               ? '—'
                               : '${unknown > 0 ? '≥' : ''}${grams.round()} g',
@@ -462,9 +470,11 @@ class _LegendItem extends StatelessWidget {
     required this.label,
     required this.value,
     required this.color,
+    this.semanticLabel,
   });
 
   final String label, value;
+  final String? semanticLabel;
   final Color color;
 
   @override
@@ -480,7 +490,13 @@ class _LegendItem extends StatelessWidget {
         ),
         const SizedBox(width: 6),
         // Large text wraps the label inside its run instead of overflowing.
-        Flexible(child: Text(label, style: foodText(13, color: t.ink2))),
+        Flexible(
+          child: Text(
+            label,
+            semanticsLabel: semanticLabel,
+            style: foodText(13, color: t.ink2),
+          ),
+        ),
         const SizedBox(width: 6),
         Text(
           value,
@@ -552,11 +568,39 @@ class FoodEntryDock extends StatelessWidget {
                       const SizedBox(width: 10),
                       Expanded(
                         child: ExcludeSemantics(
-                          child: Text(
-                            l10n.foodDockSearchLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: foodText(16, color: t.ink2),
+                          child: LayoutBuilder(
+                            builder: (context, box) {
+                              final style = foodText(16, color: t.ink2);
+                              final scaler = MediaQuery.textScalerOf(context);
+                              final width = TextPainter.computeWidth(
+                                text: TextSpan(
+                                  text: l10n.foodDockSearchLabel,
+                                  style: style,
+                                ),
+                                textDirection: Directionality.of(context),
+                                textScaler: scaler,
+                              );
+                              final compact = box.maxWidth < width;
+                              final label = compact
+                                  ? l10n.foodSearchButtonTooltip
+                                  : l10n.foodDockSearchLabel;
+                              return Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: style,
+                                textScaler: compact
+                                    ? AppType.wholeWordScaler(
+                                        context,
+                                        text: label,
+                                        style: style,
+                                        scaler: scaler,
+                                        maxWidth: box.maxWidth,
+                                        minScaleFactor: 1,
+                                      )
+                                    : scaler,
+                              );
+                            },
                           ),
                         ),
                       ),

@@ -30,7 +30,6 @@ const ReminderTime weighInReminderTime = ReminderTime(7, 30);
 /// across runs, so a re-plan overwrites instead of duplicating.
 const int weighInReminderIdFirst =
     reminderNudgeIdFirst + streakReminderHorizonDays;
-const int weighInReminderIdCount = 8;
 
 /// A Monday: week numbers count from it.
 final DateTime _weekEpoch = DateTime(2000, 1, 3);

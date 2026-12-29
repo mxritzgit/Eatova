@@ -190,7 +190,7 @@ void main() {
     expect(
       candidate
           .toRecipe(slug: candidate.stableSlug(), sourceLabel: 'Source')
-          .toMealResult()
+          .toMealResultForServings(1)
           .explicitZeroKcal,
       isTrue,
     );

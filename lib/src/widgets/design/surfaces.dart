@@ -40,6 +40,36 @@ class HeadingSemantics extends StatelessWidget {
     required this.child,
   }) : assert(level >= 1 && level <= 6, 'Heading level must be between 1 and 6');
 
+  /// Grow to the requested scale while keeping whole words together. Never
+  /// reduce the base size to accommodate an unusually long user title.
+  factory HeadingSemantics.wrapping(
+    String title, {
+    required int level,
+    required TextStyle style,
+    Key? textKey,
+    TextScaler? textScaler,
+    int? maxLines,
+  }) => HeadingSemantics(
+    level: level,
+    child: LayoutBuilder(
+      builder: (context, box) => Text(
+        title,
+        key: textKey,
+        style: style,
+        maxLines: maxLines,
+        overflow: maxLines == null ? null : TextOverflow.ellipsis,
+        textScaler: AppType.wholeWordScaler(
+          context,
+          text: title,
+          style: style,
+          scaler: textScaler ?? MediaQuery.textScalerOf(context),
+          maxWidth: box.maxWidth,
+          minScaleFactor: 1,
+        ),
+      ),
+    ),
+  );
+
   final int level;
   final Widget child;
 

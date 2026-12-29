@@ -60,10 +60,20 @@ void main() {
   tearDown(() => WidgetController.hitTestWarningShouldBeFatal = false);
 
   testWidgets(
-    'choosing a recipe after scrolling opens the editor from the top',
+    'scrolling past 50 recipes still opens the chosen one from the top',
     (tester) async {
       await withClock(Clock.fixed(_today), () async {
         final store = _store();
+        for (var i = 0; i < 12; i++) {
+          await store.saveUserRecipe(
+            FitnessRecipe.fromRow({
+              ...recipeCatalogEn.first.toRow(),
+              'slug': 'user_bowl_$i',
+              'title': 'Bowl $i',
+              'image_asset': '',
+            }),
+          );
+        }
         await pumpLocalized(
           tester,
           MealPlanScreen(store: store),
@@ -79,9 +89,19 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         await _tap(tester, add);
-        final choice = find.text(recipeCatalogEn[5].title);
-        await _tap(tester, choice);
         final editor = find.byKey(const ValueKey('meal-plan-editor-scroll'));
+        final choice = find.text(recipeCatalogEn.last.title);
+        await tester.scrollUntilVisible(
+          choice,
+          500,
+          maxScrolls: 120,
+          scrollable: find.descendant(
+            of: editor,
+            matching: find.byType(Scrollable),
+          ).first,
+        );
+        await _tap(tester, choice);
+        expect(choice, findsOneWidget);
         expect(
           tester.widget<SingleChildScrollView>(editor).controller!.offset,
           0,
@@ -177,6 +197,7 @@ void main() {
         recipe: recipeCatalogEn.first,
         day: _today,
         slot: MealSlot.lunch,
+        servings: 1.0625,
       );
       await store.savePlannedMeal(plan);
       await pumpLocalized(
@@ -191,6 +212,7 @@ void main() {
       await _tap(tester, find.text('Edit planned meal'));
       final portions = find.byKey(const ValueKey('meal-plan-servings'));
       await tester.ensureVisible(portions);
+      expect(tester.widget<TextField>(portions).controller!.text, '1.0625');
       await tester.enterText(portions, '2');
       await tester.pumpAndSettle();
       await _tap(tester, find.byKey(const ValueKey('meal-plan-save')));

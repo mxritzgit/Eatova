@@ -138,7 +138,7 @@ void main() {
     expect(saved, isEmpty);
     await _tap(tester, 'recipe-import-save');
     expect(saved.single.canLogServings(1), isTrue);
-    expect(saved.single.toMealResult().caloriesKcal, 0);
+    expect(saved.single.toMealResultForServings(1).caloriesKcal, 0);
   });
 
   testWidgets('nutrition correction changes only the draft until explicit import save', (tester) async {
@@ -490,6 +490,29 @@ void main() {
     },
   );
 
+  testWidgets('changing the source protects edited import candidates', (
+    tester,
+  ) async {
+    final service = _Service((_) async => _multiple);
+    await _open(
+      tester,
+      service: service,
+      save: (_) async => fail('No recipe was confirmed'),
+    );
+    await _tap(tester, 'recipe-import-candidate-bowl');
+    await _tap(tester, 'recipe-import-edit');
+    await _enter(tester, 'recipe-import-edit-title', 'Edited bowl');
+    await _tap(tester, 'recipe-import-finish-editing');
+    await _tap(tester, 'recipe-import-back');
+    await _tap(tester, 'recipe-import-change-text');
+    await _tap(tester, 'recipe-import-keep-editing');
+    expect(find.text('Edited bowl'), findsOneWidget);
+    await _tap(tester, 'recipe-import-change-text');
+    await _tap(tester, 'recipe-import-discard');
+    expect(find.byKey(const ValueKey('recipe-import-input')), findsOneWidget);
+    expect(service.inputs, [_source]);
+  });
+
   testWidgets('single recipe is only persisted on explicit confirmation', (
     tester,
   ) async {
@@ -556,6 +579,7 @@ void main() {
         'recipe-import-input',
         '$_source\n100 g rice. Cook and serve.',
       );
+      expect(find.text(enL10n.recipeImportNeedsText), findsNothing);
       await _tap(tester, 'recipe-import-analyze');
       expect(service.inputs, [
         _source,
@@ -659,6 +683,7 @@ void main() {
 
     // A changed text can be sent again; the same text is blocked once more.
     await _enter(tester, 'recipe-import-input', 'Bowl\n100 g rice');
+    expect(find.text(enL10n.recipeImportSourceTooLong), findsNothing);
     expect(tester.widget<PrimaryActionButton>(analyze).onTap, isNotNull);
     expect(
       find.descendant(of: analyze, matching: find.text('Find recipe')),
@@ -925,8 +950,20 @@ void main() {
     expect(close.onPressed, isNull);
     await tester.binding.handlePopRoute();
     expect(find.byKey(const ValueKey('recipe-import-sheet')), findsOneWidget);
+    final reminder = showModalBottomSheet<double>(
+      context: tester.element(button),
+      builder: (_) => const Text('Weigh in'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     completion.complete(SyncDelivery.delivered);
     await tester.pumpAndSettle();
+    expect(find.text('Weigh in'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Weigh in'))).pop(72.5);
+    await tester.pumpAndSettle();
+    expect(await reminder, 72.5);
+    expect(find.byKey(const ValueKey('recipe-import-sheet')), findsNothing);
+    expect(find.text('Open import'), findsOneWidget);
   });
 
   testWidgets('manual pasted draft asks before discarding', (tester) async {

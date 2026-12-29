@@ -9,6 +9,7 @@ import 'package:eatova/src/screens/settings/settings_screen.dart';
 import 'package:eatova/src/widgets/design/design.dart';
 
 import 'support/harness.dart';
+import 'support/pinned_clock.dart';
 import 'support/subscription_fakes.dart' show kPlanDay, planOf;
 
 // The settings page — account, preferences, data, danger zone. Profile &
@@ -193,7 +194,7 @@ void main() {
   });
 
   testWidgets('„Abo" oeffnet bei Free die Paywall, bei Premium die Verwaltung',
-      (tester) async {
+      (tester) => withClockAt(kPlanDay, () async {
     final l10n = lookupAppLocalizations(const Locale('de'));
     for (final (plan, subtitle, paywall, manage)
         in <(PlanStatus, String?, int, int)>[
@@ -239,7 +240,7 @@ void main() {
       expect((paywalls, manages), (paywall, manage), reason: why);
       await tester.pumpWidget(const SizedBox.shrink());
     }
-  });
+  }));
 
   // --- PREFERENCES ----------------------------------------------------------
 
@@ -492,7 +493,7 @@ void main() {
   });
 
   testWidgets('die Loeschung warnt nur vor einem Store-Abo, das sich '
-      'verlaengert, und sperrt nie', (tester) async {
+      'verlaengert, und sperrt nie', (tester) => withClockAt(kPlanDay, () async {
     SubscriptionInfo abo(
       StorePlatform platform, {
       SubscriptionState state = SubscriptionState.active,
@@ -560,7 +561,7 @@ void main() {
           reason: name);
       await tester.pumpWidget(const SizedBox.shrink());
     }
-  });
+  }));
 
   testWidgets('ohne onDeleteAccount fehlt der Loesch-Block', (tester) async {
     // With repository again: the row is missing because of the missing

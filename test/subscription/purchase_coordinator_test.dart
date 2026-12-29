@@ -161,6 +161,37 @@ void main() {
     },
   );
 
+  test('ein laufender und ein wartender Restore von A melden bei B '
+      'kein Ergebnis', () async {
+    final store = FakeBillingClient();
+    final coordinator = _coordinator(store);
+    final a = _account('user-a');
+    final b = _account('user-b', outcome: VerifyOutcome.ownedByOther);
+    coordinator.bindAccount(a);
+    await pumpEventQueue();
+
+    final purchase = googlePurchase(
+      'old',
+      status: StorePurchaseStatus.restored,
+    );
+    store.owned = [purchase];
+    a.log.verifyGate = Completer<void>();
+    final running = coordinator.restore();
+    await pumpEventQueue();
+    expect(a.log.verified, [purchase.proof]);
+    final queued = coordinator.restore();
+    store.owned = [];
+    coordinator.bindAccount(b);
+    a.log.verifyGate!.complete();
+    await Future.wait([running, queued]);
+    await pumpEventQueue();
+
+    expect(a.events, isEmpty);
+    expect(b.log.verified, [purchase.proof]);
+    expect(b.events, isEmpty);
+    expect(store.completed, [purchase]);
+  });
+
   test(
     'das spaete Abmelden der alten Shell laesst das neue Konto gebunden',
     () async {
@@ -209,6 +240,50 @@ void main() {
       }
     },
   );
+
+  test('Google ersetzt nur den aktuellen Beleg beim Tarifwechsel', () {
+    return withClock(Clock.fixed(kPlanDay), () async {
+      final store = FakeBillingClient()
+        ..onBuy = [googleFlowEnd(StorePurchaseStatus.canceled)];
+      final coordinator = _coordinator(store);
+      final monthly = googlePurchase('monthly');
+      final yearly = googlePurchase('yearly');
+      const active = VerifyResult(VerifyOutcome.active);
+      const inactive = VerifyResult(VerifyOutcome.inactive);
+      final log = _GatedLog()
+        ..answers[monthly.proof!] = active
+        ..answers[yearly.proof!] = active;
+      coordinator.bindAccount(RecordingPurchaseAccount('user-a', log));
+      store.emit([monthly]);
+      await pumpEventQueue();
+
+      // The old proof was being rechecked when the yearly one arrived.
+      final late = Completer<void>();
+      log.gates[monthly.proof!] = late;
+      store.emit([monthly, yearly]);
+      await pumpEventQueue();
+      late.complete();
+      await pumpEventQueue();
+      Future<void> switchBack() => coordinator.buy(
+        kFakeOffers.last,
+        accountToken: kFakeAccountToken,
+        current: planOf(PlanTier.premium).subscription,
+      );
+      await switchBack();
+      expect(store.buys.last.replacing, same(yearly));
+
+      log.answers[monthly.proof!] = inactive;
+      store.emit([monthly]);
+      await pumpEventQueue();
+      await switchBack();
+      expect(store.buys.last.replacing, same(yearly));
+
+      log.answers[yearly.proof!] = inactive;
+      store.emit([yearly]);
+      await pumpEventQueue();
+      await expectLater(switchBack(), throwsStateError);
+    });
+  });
 
   test(
     'Wiederherstellen antwortet vor dem Ende, still nur mit Erfolgen',
@@ -265,6 +340,7 @@ void main() {
         ('token', VerifyOutcome.active, PurchaseState.success),
         ('sheet', VerifyOutcome.active, PurchaseState.success),
         ('sheet', null, PurchaseState.pending),
+        ('after', VerifyOutcome.active, PurchaseState.success),
         ('after', VerifyOutcome.unavailable, PurchaseState.verifyDeferred),
       ];
       for (final (stage, own, end) in rows) {
@@ -319,7 +395,10 @@ void main() {
           own == null ? googleFlowEnd(StorePurchaseStatus.pending) : bought,
         ]);
         await pumpEventQueue();
-        if (stage == 'after') staleGate.complete();
+        if (stage == 'after') {
+          if (own == VerifyOutcome.active) log.plan = planOf(PlanTier.premium);
+          staleGate.complete();
+        }
         await pumpEventQueue();
         expect(controller.purchaseState, end, reason: when);
         expect(

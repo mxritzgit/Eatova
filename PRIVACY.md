@@ -9,7 +9,7 @@ weekly-check context, recipe target, `/meal` and the remembered daily
 counter, health connection per account, Health Connect weight and the scale
 import, reminders and app-icon shortcuts: 2026-10-22; Premium subscription
 (purchase data, Google Play and the App Store as payment providers):
-2026-10-25_
+2026-10-25. Offline AI consent withdrawals updated 2026-12-26._
 
 > **Pending publication (2026-10-08):** the source now sends coach, meal-scan
 > and recipe-import requests to Anthropic instead of OpenRouter/Google. The
@@ -460,9 +460,10 @@ version of the text: when what is sent or to whom changes, the app asks
 again.
 
 You can withdraw the consent at any time under Settings → AI & data. The
-withdrawal takes effect on the device at once — the AI features then ask
-again before sending anything — and is logged on our server, at the latest
-the next time the device is online. It does not affect the lawfulness of
+withdrawal takes effect on this device immediately. AI features ask again
+before sending anything. If the server is unreachable, the app retries
+when you return to the app or reconnect with the same account.
+It does not affect the lawfulness of
 processing before the withdrawal.
 
 **Premium subscription.** Checking your purchase, assigning it to your
@@ -569,8 +570,13 @@ Exceptions:
   long as your account exists, as evidence of your decisions and for the
   review of reported output, and are deleted with the account. The app does
   not offer to delete single entries; both are part of the data export. The
-  copy of your latest consent decision on the device is deleted when you sign
-  out or another account signs in.
+  app clears its cached consent decision when you sign out or switch
+  accounts. An unsent withdrawal stays encrypted on the device for that
+  account so the app can send it when you sign back in. The pending copy
+  is removed once the server records the decision or when you delete the
+  account on this device. Older versions used one slot for both decisions.
+  If that slot is temporarily unreadable during sign-out, it stays encrypted
+  until the app can check it again or the account is deleted on this device.
 - the **Premium purchase record** and the **account token** are kept as long
   as your account exists, also after the subscription ended, so a renewal,
   refund or restore can be assigned and the Profile can show "expired on";

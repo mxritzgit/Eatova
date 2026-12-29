@@ -75,6 +75,8 @@ class SettingsPlanHero extends StatelessWidget {
     // a narrow phone without adding legibility.
     final numberScaler =
         MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5);
+    final number = formatThousands(kcal, l10n.localeName);
+    final numberStyle = AppType.display(60, color: t.ink, height: 1);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -156,10 +158,20 @@ class SettingsPlanHero extends StatelessWidget {
                       crossAxisAlignment: WrapCrossAlignment.end,
                       spacing: 8,
                       children: <Widget>[
-                        Text(
-                          formatThousands(kcal, l10n.localeName),
-                          textScaler: numberScaler,
-                          style: AppType.display(60, color: t.ink, height: 1),
+                        // Keep the entire value together even when the unit
+                        // moves onto a second line at large text sizes.
+                        LayoutBuilder(
+                          builder: (context, box) => Text(
+                            number,
+                            style: numberStyle,
+                            textScaler: AppType.wholeWordScaler(
+                              context,
+                              text: number,
+                              style: numberStyle,
+                              scaler: numberScaler,
+                              maxWidth: box.maxWidth - 1,
+                            ),
+                          ),
                         ),
                         Padding(
                           padding: const EdgeInsets.only(bottom: 6),

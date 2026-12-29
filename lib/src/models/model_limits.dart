@@ -218,11 +218,6 @@ abstract final class FavoriteMealLimits {
   static const int brandMaxChars = 120;
   static const int sourceLabelMaxChars = 80;
   static const int payloadMaxBytes = 200000;
-
-  /// `favorite_meals` has no macro columns (only `calories_kcal` and
-  /// `estimated_g`); macros live in the `payload` JSON. To clamp macros, use
-  /// the bounds of [LoggedMealLimits].
-  static const bool hasMacroColumns = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -258,12 +253,9 @@ abstract final class WeightLogLimits {
 /// 20260819140000_user_recipes_limits.sql (`user_recipes_safe_ranges_check`:
 /// the numeric ranges of `logged_meals_safe_ranges_check` plus text lengths).
 /// Once a recipe is logged as a meal, [LoggedMealLimits] apply, enforced in
-/// `FitnessRecipe.toMealResult`.
+/// `FitnessRecipe.toMealResultForServings`.
 abstract final class UserRecipeLimits {
   static const int caloriesKcalMin = 0;
-  static const int proteinGMin = 0;
-  static const int carbsGMin = 0;
-  static const int fatGMin = 0;
   static const int estimatedGMin = 0;
 }
 

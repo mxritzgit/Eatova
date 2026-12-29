@@ -422,9 +422,25 @@ void main() {
       expect(coach.calls, isEmpty);
       await tester.tap(find.byKey(const ValueKey('coach-brief-close')));
       await _frames(tester);
+      final input = find.byKey(const ValueKey('coach-input'));
+      expect(tester.widget<TextField>(input).controller!.text, '/P');
       await _send(tester, '/plan');
       expect(coach.calls, isEmpty);
       expect(find.textContaining('Beschreibe nach /plan'), findsOneWidget);
+
+      await tester.enterText(input, '/P');
+      await _frames(tester);
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('coach-command-plan')),
+      );
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('coach-brief-submit')),
+      );
+      expect(coach.briefCalls, hasLength(1));
+      expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+      expect(find.byKey(const ValueKey('coach-command-menu')), findsNothing);
     },
   );
 

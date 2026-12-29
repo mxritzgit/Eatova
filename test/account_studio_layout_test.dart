@@ -144,6 +144,19 @@ void main() {
     for (final element in segments.evaluate()) {
       expect((element.renderObject! as RenderBox).size.height, greaterThan(0));
     }
+
+    // A zero-gram goal keeps its label but has no share in the bar.
+    await pumpLocalized(
+      tester,
+      const GoalsCard(
+        profile: UserProfile(proteinGoalG: 0, carbsGoalG: 10, fatGoalG: 0),
+        dailyKcal: 900,
+        dailySteps: 1000,
+      ),
+      surfaceSize: const Size(390, 844),
+    );
+    expect(segments, findsOneWidget);
+    expect(tester.widget<ColoredBox>(segments).color, t.carbs);
   });
 
   // Locale changes text widths; brightness only colors, so one suffices.

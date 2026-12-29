@@ -167,7 +167,10 @@ flutter:
   # Assets bundled with the app.
   assets:
     - assets/recipes/
-    - assets/training/
+    - assets/training/nightstudio.png
+    - assets/training/motion/
+    - assets/training/ROCKETBOX-LICENSE.txt
+    - assets/training/MOTION-CREDITS.txt
 
   # Bundled families: Bricolage Grotesque for numbers/headings, DM Mono for
   # the shopping receipt, Figtree for everything else. Bundled on purpose
@@ -176,10 +179,14 @@ flutter:
   #     Google font fetch, and it must stay true),
   #   * no fallback-font flash on cold start,
   #   * identical offline — the app has an offline cache.
-  # Static cuts (no variable fonts) so fontWeight works without fontVariations.
+  # The workout player's DM Sans uses a local weight axis. Other families
+  # use static cuts so fontWeight works without fontVariations.
   # Source: Google Fonts (Figtree static cuts from its upstream,
   # github.com/erikdkennedy/figtree), SIL OFL 1.1.
   fonts:
+    - family: DMSans
+      fonts:
+        - asset: assets/fonts/DMSans-Variable.ttf
     - family: Figtree
       fonts:
         - asset: assets/fonts/Figtree-Regular.ttf

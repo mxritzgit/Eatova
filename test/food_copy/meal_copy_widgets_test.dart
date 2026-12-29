@@ -416,7 +416,12 @@ void main() {
                 child: TextButton(
                   onPressed: () => showMealCopySheet(
                     context,
-                    meal: _yesterdayMeals[1],
+                    meal: _yesterdayMeals[1].copyWith(
+                      result: MealAnalysisResult.quickEntry(
+                        name: 'Müsli',
+                        caloriesKcal: 600,
+                      ).withServings(2),
+                    ),
                     onCopy: (day, slot) async {
                       await copies.copy(['y2'], day: day, slot: slot);
                     },
@@ -430,6 +435,7 @@ void main() {
           );
           await tester.tap(find.text('open'));
           await tester.pumpAndSettle();
+          expect(find.text('1.200 kcal · 2 Portionen'), findsOneWidget);
           await _tapVisible(
             tester,
             find.byKey(const ValueKey('meal-copy-confirm')),

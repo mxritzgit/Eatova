@@ -106,7 +106,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   /// The daily target the plan showed last; its next reveal counts from it.
   int? _shownKcal;
 
-  bool _saving = false;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -291,8 +291,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     _step = step;
   });
 
-  void _next() {
-    if (_saving) return;
+  void _next(OnboardingStep displayedStep) {
+    // Two taps before the next frame still belong to the same button. In
+    // particular, Next on the diet step must never activate an unseen plan.
+    if (_busy || _step != displayedStep) return;
     if (_step == OnboardingStep.summary) {
       _finish();
       return;
@@ -301,14 +303,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   void _back() {
-    if (_saving) return;
+    if (_busy) return;
     final previous = _previousStep;
     if (previous == null) return;
     _goTo(previous, forward: false);
   }
 
   void _edit(OnboardingStep step) {
-    if (_saving) return;
+    if (_busy || _step != OnboardingStep.summary) return;
     setState(() {
       _shownKcal = _targets.kcal;
       _editOrigin = step;
@@ -327,12 +329,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   /// Later steps step back; plan edits return to the plan. The first step
   /// releases system Back, preserving the existing root-route behavior.
   void _onPopInvoked(bool didPop, Object? result) {
-    if (didPop || _saving) return;
+    if (didPop || _busy) return;
     _back();
   }
 
   Future<void> _finish() async {
-    if (_saving) return;
+    if (_busy) return;
     final t = _targets;
     final finished = _draftProfile().copyWith(
       dailyKcalGoal: t.kcal,
@@ -341,19 +343,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       fatGoalG: t.fatG,
       onboardingCompleted: true,
     );
-    setState(() => _saving = true);
+    setState(() => _busy = true);
     await tryPersistChange(context, () => widget.onComplete(finished));
-    if (mounted) setState(() => _saving = false);
+    if (mounted) setState(() => _busy = false);
   }
 
   @override
   Widget build(BuildContext context) =>
-      CommitDismissGuard(pending: _saving, child: _buildContent(context));
+      CommitDismissGuard(pending: _busy, child: _buildContent(context));
 
   Widget _buildContent(BuildContext context) {
     final t = context.t;
     final l10n = context.l10n;
     final steps = _steps;
+    final displayedStep = _step;
     final index = steps.indexOf(_step).clamp(0, steps.length - 1);
     final atStart = _step == steps.first && _editOrigin == null;
     return PopScope<Object?>(
@@ -375,7 +378,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     count: steps.length,
                     phaseLabel: _step.phaseLabel(l10n),
                     onBack: atStart ? null : _back,
-                    onSignOut: widget.onSignOut == null || _saving
+                    onSignOut: widget.onSignOut == null || _busy
                         ? null
                         : _confirmSignOut,
                   ),
@@ -389,7 +392,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           : 'onboarding-next',
                     ),
                     label: _ctaLabel(l10n),
-                    onTap: _saving ? null : _next,
+                    onTap: _busy ? null : () => _next(displayedStep),
                   ),
                 ],
               ),
@@ -404,7 +407,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   /// decision card says that before the sign-out runs.
   Future<void> _confirmSignOut() async {
     final abmelden = widget.onSignOut;
-    if (abmelden == null) return;
+    if (abmelden == null || _busy) return;
     final l10n = context.l10n;
     final bestaetigt = await showEatovaDialog<bool>(
       context: context,
@@ -417,12 +420,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         confirmLabel: l10n.onboardingSignOutConfirm,
         cancelKey: const ValueKey('onboarding-sign-out-cancel'),
         cancelLabel: l10n.commonCancel,
-        onConfirm: () => Navigator.of(dialogContext).pop(true),
-        onCancel: () => Navigator.of(dialogContext).pop(false),
+        onConfirm: () => finishOwnRoute(dialogContext, true),
+        onCancel: () => finishOwnRoute(dialogContext, false),
       ),
     );
-    if (bestaetigt != true || !mounted || _saving) return;
-    await abmelden();
+    if (bestaetigt != true || !mounted || _busy) return;
+    // The dialog has closed, but account cleanup is still in progress.
+    // In particular, activating the plan must not race that cleanup.
+    setState(() => _busy = true);
+    try {
+      await abmelden();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   String _ctaLabel(AppLocalizations l10n) {
@@ -487,16 +497,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         final from = Offset((incoming ? 1 : -1) * travel * _kStepSlide, 0);
         return IgnorePointer(
           ignoring: !incoming,
-          child: ExcludeSemantics(
+          child: ExcludeFocus(
             excluding: !incoming,
-            child: FadeTransition(
-              opacity: animation,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: from,
-                  end: Offset.zero,
-                ).animate(animation),
-                child: child,
+            child: ExcludeSemantics(
+              excluding: !incoming,
+              child: FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: from,
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
               ),
             ),
           ),
@@ -512,45 +525,53 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   Widget _buildStep(BuildContext context) {
     final l10n = context.l10n;
+    // A held stepper or drag still receives events as its page fades out.
+    final displayedStep = _step;
+    void answer(VoidCallback update) {
+      if (!_busy && _step == displayedStep) setState(update);
+    }
+
     return switch (_step) {
       OnboardingStep.goal => OnboardingGoalStep(
         firstName: widget.firstName,
         value: _direction,
-        onChanged: (direction) => setState(() => _direction = direction),
+        onChanged: (direction) => answer(() => _direction = direction),
       ),
       OnboardingStep.basics => OnboardingBasicsStep(
         sex: _sex,
-        onSex: (sex) => setState(() => _sex = sex),
+        onSex: (sex) => answer(() => _sex = sex),
         age: _age,
-        onAge: (age) => setState(() => _age = age),
+        onAge: (age) => answer(() => _age = age),
       ),
       OnboardingStep.body => OnboardingBodyStep(
         height: _height,
-        onHeight: (height) => setState(() => _height = height),
+        onHeight: (height) => answer(() => _height = height),
         weight: _weight,
         // Chosen targets stay raw so backtracking never loses an answer.
-        onWeight: (weight) => setState(() => _weight = weight),
+        onWeight: (weight) => answer(() => _weight = weight),
       ),
       OnboardingStep.activity => OnboardingActivityStep(
         value: _activity,
-        onChanged: (level) => setState(() => _activity = level),
+        onChanged: (level) => answer(() => _activity = level),
       ),
-      OnboardingStep.target => _buildTargetStep(),
+      OnboardingStep.target => _buildTargetStep(
+        (target) => answer(() => _chosenTargets[_direction] = target),
+      ),
       OnboardingStep.pace => OnboardingPaceStep(
         direction: _direction,
         value: _weightGoal,
         outcomeFor: _paceOutcome,
         forecast: onboardingTimelineText(l10n, _draftProfile(), _targets),
-        onChanged: (pace) => setState(() {
+        onChanged: (pace) => answer(() {
           if (pace.isLoss) _losePace = pace;
           if (pace.isGain) _gainPace = pace;
         }),
       ),
       OnboardingStep.diet => OnboardingDietStep(
         value: _diet,
-        onChanged: (diet) => setState(() => _diet = diet),
+        onChanged: (diet) => answer(() => _diet = diet),
         avoidances: _avoid,
-        onToggleAvoidance: (food) => setState(() {
+        onToggleAvoidance: (food) => answer(() {
           if (!_avoid.remove(food)) _avoid.add(food);
         }),
       ),
@@ -559,7 +580,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   /// Built only while [_asksTarget] holds, so the window is never empty here.
-  Widget _buildTargetStep() {
+  Widget _buildTargetStep(ValueChanged<int> onChanged) {
     final window = _targetWindow;
     if (window == null) return const SizedBox.shrink();
     return OnboardingTargetStep(
@@ -569,7 +590,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       target: _targetSafe,
       min: window.min,
       max: window.max,
-      onChanged: (target) => setState(() => _chosenTargets[_direction] = target),
+      onChanged: onChanged,
     );
   }
 

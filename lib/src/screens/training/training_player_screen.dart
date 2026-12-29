@@ -18,10 +18,15 @@ import '../../services/rest_alerts.dart';
 import '../../services/screen_awake.dart';
 import '../../services/training_session_controller.dart';
 import '../../theme/app_tokens.dart';
+import '../../training/exercise_catalog.dart';
 import '../../widgets/common/app_snack.dart';
 import '../../widgets/common/motion.dart';
 import '../../widgets/design/design.dart';
+import 'exercise_demo.dart';
 import 'player/player_exercise_card.dart';
+import 'player/puls.dart';
+import 'player/puls_sheets.dart';
+import 'training_actual_fields.dart' show formatTrainingWeight;
 import 'player/player_finish_sheet.dart';
 import 'player/player_header.dart';
 import 'player/player_rest_bar.dart';
@@ -43,9 +48,9 @@ const Duration _restStep = Duration(seconds: 15);
 /// Below this the rest bar could not show one of its controls.
 const double _restBarMinHeight = kMinInteractiveDimension + 16;
 
-/// The list player (spec A1–A7, Option L). The caller provides account-pinned
+/// The active workout. The caller provides account-pinned
 /// durable storage, rest alerts and the permission gate.
-class TrainingPlayerScreen extends StatefulWidget {
+class TrainingPlayerScreen extends StatelessWidget {
   const TrainingPlayerScreen({
     super.key,
     this.plan,
@@ -80,18 +85,30 @@ class TrainingPlayerScreen extends StatefulWidget {
   final Duration Function()? monotonicNow;
 
   @override
-  State<TrainingPlayerScreen> createState() => _TrainingPlayerScreenState();
+  Widget build(BuildContext context) => PulsScope(child: _WorkoutPlayer(this));
 }
 
-class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
+class _WorkoutPlayer extends StatefulWidget {
+  const _WorkoutPlayer(this.config);
+  final TrainingPlayerScreen config;
+  @override
+  State<_WorkoutPlayer> createState() => _TrainingPlayerScreenState();
+}
+
+class _TrainingPlayerScreenState extends State<_WorkoutPlayer>
     with WidgetsBindingObserver {
+  TrainingPlayerScreen get _config => widget.config;
+  final _demoSession = ExerciseDemoSession();
+  bool _pauseOpen = false;
   late final TrainingSessionController _session;
   late final List<List<TrainingSetActual>> _lastTime;
   late final List<TrainingProgression?> _progression;
+  late final List<ExerciseMove?> _demos;
   late final int _alertId;
   late final int _followUpId;
   late final int _cueId;
   final ScrollController _scroll = ScrollController();
+  final _interval = GlobalKey();
   final TextEditingController _note = TextEditingController();
   final Map<TrainingSetReference, GlobalKey> _rowKeys = {};
   final Set<int> _expanded = {};
@@ -102,6 +119,8 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   int _copyRevision = 0;
   Future<void> _writes = Future<void>.value();
   Timer? _debounce;
+  final _elapsedSeconds = ValueNotifier<int?>(null);
+  Timer? _elapsedTimer;
   Animation<double>? _coverAnimation;
   ModalRoute<dynamic>? _route;
   bool _routeCurrent = true;
@@ -123,7 +142,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   _SaveIntent _retryIntent = _SaveIntent.checkpoint;
   _SaveIntent? _terminalIntent;
   TrainingHistoryEntry? _pendingCompletion;
-  ({DateTime at, bool rest})? _scheduledAlert;
+  PlannedRestAlert? _scheduledAlert;
   DateTime? _scheduledFollowUp;
   String _identity = '';
   TrainingSetReference? _shownActive;
@@ -136,20 +155,21 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   @override
   void initState() {
     super.initState();
-    if ((widget.plan == null) == (widget.initialSnapshot == null)) {
+    if ((_config.plan == null) == (_config.initialSnapshot == null)) {
       throw ArgumentError('Provide a training plan or recovery snapshot');
     }
-    final snapshot = widget.initialSnapshot;
-    final plan = snapshot?.plan ?? widget.plan!;
-    final index = snapshot?.workoutIndex ?? widget.workoutIndex;
+    final snapshot = _config.initialSnapshot;
+    final plan = snapshot?.plan ?? _config.plan!;
+    final index = snapshot?.workoutIndex ?? _config.workoutIndex;
     final exercises = index >= 0 && index < plan.workouts.length
         ? plan.workouts[index].exercises
         : const <TrainingExercise>[];
     // Spec A2: computed once per route, not per tick.
+    _demos = [for (final exercise in exercises) exerciseForName(exercise.name)];
     _lastTime = [
       for (final exercise in exercises)
         lastTrainingPerformanceFor(
-          widget.history,
+          _config.history,
           planId: plan.id,
           exercise: exercise,
         ),
@@ -157,18 +177,20 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     final weighted = [
       for (final exercise in exercises)
         lastWeightedTrainingPerformanceFor(
-          widget.history,
+          _config.history,
           planId: plan.id,
           exercise: exercise,
         ),
     ];
     double? lastWeight(int exercise, int set) =>
         lastTimeWeightForSet(weighted[exercise], set);
+    bool canAutoLog(TrainingSetReference reference) =>
+        !_invalid.any((cell) => cell.$1 == reference);
     final now = clock.now();
     _progression = [
       for (final exercise in exercises)
         trainingProgressionFor(
-          widget.history,
+          _config.history,
           planId: plan.id,
           exercise: exercise,
           now: now,
@@ -178,14 +200,16 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
         ? TrainingSessionController(
             plan: plan,
             workoutIndex: index,
-            monotonicNow: widget.monotonicNow,
+            monotonicNow: _config.monotonicNow,
             canRun: _visible,
+            canAutoLog: canAutoLog,
             lastWeight: lastWeight,
           )
         : TrainingSessionController.fromSnapshot(
             snapshot,
-            monotonicNow: widget.monotonicNow,
+            monotonicNow: _config.monotonicNow,
             canRun: _visible,
+            canAutoLog: canAutoLog,
             lastWeight: lastWeight,
           );
     _alertId = restAlertIdForSession(_session.sessionId);
@@ -244,6 +268,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     return mounted &&
         !_leaving &&
         !_dialogOpen &&
+        !_sheetOpen &&
         (_route?.isCurrent ?? true) &&
         (lifecycle == null || lifecycle == AppLifecycleState.resumed);
   }
@@ -254,7 +279,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
       _covered = covered;
       // A cover never pauses; it only flushes edits (spec A7).
       if (covered && !_leaving) unawaited(_persist());
-      if (!covered) _session.catchUp();
+      if (!covered && _visible()) _session.catchUp();
       _syncAwake();
     }
   }
@@ -262,8 +287,9 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Time kept running in the background: apply what passed.
-      _session.catchUp();
+      // The finish sheet promises the set count it opened with. Catch up
+      // when the player itself returns, never behind that choice.
+      if (_visible()) _session.catchUp();
       _readAlertPermission();
       _scrollToActive();
     } else if (!_leaving) {
@@ -275,9 +301,20 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   String get _currentIdentity =>
       '${_session.exerciseIndex}:${_session.setIndex}:${_session.phase.name}'
       ':${_session.completedSetCount}:${_session.skippedSets.length}'
-      ':${_session.phaseEndsAt?.microsecondsSinceEpoch}';
+      ':${_session.phaseEndsAt?.microsecondsSinceEpoch ?? _session.remaining.inMicroseconds}';
 
   void _remember() {
+    // Both visible clocks must agree even while the summary is open.
+    // Read the controller's clock so a delayed tick never loses time.
+    _elapsedSeconds.value = _session.elapsed?.inSeconds;
+    if (_elapsedSeconds.value == null) {
+      _elapsedTimer?.cancel();
+      _elapsedTimer = null;
+    } else {
+      _elapsedTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!_pauseOpen) _elapsedSeconds.value = _session.elapsed?.inSeconds;
+      });
+    }
     _identity = _currentIdentity;
     _shownActive = _session.activeSet;
     _shownCompleted = _session.completedSetCount;
@@ -302,7 +339,21 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
       if (seenEnd) _cuePhaseEnd(previousPhase);
       _announce(previousCompleted, previousPhase);
       if (_session.phase != TrainingSessionPhase.rest) _restExpanded = false;
-      if (_session.activeSet != previousActive) _scrollToActive();
+      final restEnded =
+          previousPhase == TrainingSessionPhase.rest &&
+          _session.phase != previousPhase;
+      if (_session.phase == TrainingSessionPhase.exercise &&
+          _session.isRunning &&
+          (_session.activeExercise?.isTimed ?? false)) {
+        _revealInterval();
+      } else if (_session.activeSet != previousActive || restEnded) {
+        _scrollToActive(
+          newExercise:
+              restEnded ||
+              previousActive?.exerciseIndex !=
+                  _session.activeSet?.exerciseIndex,
+        );
+      }
       if (!_leaving) unawaited(_persist());
       if (_session.phase == TrainingSessionPhase.review &&
           previousPhase != TrainingSessionPhase.review) {
@@ -358,8 +409,8 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   /// Opening or resuming: drop whatever an earlier process planned, then
   /// schedule only what the current phase needs.
   void _openAlerts() {
-    unawaited(_quiet(widget.restAlerts.cancelRestAlert(_alertId)));
-    unawaited(_quiet(widget.restAlerts.cancelRestAlert(_followUpId)));
+    unawaited(_quiet(_config.restAlerts.cancelRestAlert(_alertId)));
+    unawaited(_quiet(_config.restAlerts.cancelRestAlert(_followUpId)));
     _scheduledAlert = null;
     _scheduledFollowUp = null;
     _syncAlert();
@@ -370,7 +421,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   /// the running phase at once. A gate that cannot answer leaves it to the
   /// OS, as without a gate.
   void _readAlertPermission() {
-    final gate = widget.alertPermission;
+    final gate = _config.alertPermission;
     if (gate == null) return;
     unawaited(
       _quiet(
@@ -396,13 +447,13 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   /// Alerts are planned only with a grant: iOS rejects a request while this
   /// app's notifications are off, each time as a reported error.
   bool get _alertsAllowed =>
-      widget.alertPermission == null ||
+      _config.alertPermission == null ||
       _alertPermission == RestAlertPermission.granted;
 
   void _syncAlert() {
     final ends = _session.phaseEndsAt;
     final running = ends != null && _terminalIntent == null;
-    if (running && !_askedAlerts && widget.alertPermission != null) {
+    if (running && !_askedAlerts && _config.alertPermission != null) {
       _askedAlerts = true;
       unawaited(_explainAlerts());
     }
@@ -414,23 +465,19 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
             phaseEndsAt: ends,
             phase: _session.phase,
             workout: _session.workout,
+            restSeconds: _session.restSecondsFor(_session.exerciseIndex),
             exerciseIndex: _session.exerciseIndex,
             setIndex: _session.setIndex,
             l10n: context.l10n,
           );
-    final want = planned == null
-        ? null
-        : (
-            at: planned.phase.at,
-            rest: _session.phase == TrainingSessionPhase.rest,
-          );
+    final want = planned?.phase;
     final followUp = planned?.followUp;
     if (want != _scheduledAlert) {
       _scheduledAlert = want;
       unawaited(
         _quiet(
           planned == null
-              ? widget.restAlerts.cancelRestAlert(_alertId)
+              ? _config.restAlerts.cancelRestAlert(_alertId)
               : _scheduleAlert(planned.phase),
         ),
       );
@@ -440,7 +487,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
       unawaited(
         _quiet(
           followUp == null
-              ? widget.restAlerts.cancelRestAlert(_followUpId)
+              ? _config.restAlerts.cancelRestAlert(_followUpId)
               : _scheduleAlert(followUp),
         ),
       );
@@ -448,7 +495,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   }
 
   Future<void> _scheduleAlert(PlannedRestAlert alert) =>
-      widget.restAlerts.scheduleRestAlert(
+      _config.restAlerts.scheduleRestAlert(
         id: alert.id,
         at: alert.at,
         title: alert.title,
@@ -460,7 +507,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   /// and is cancelled at the deadline anyway).
   void _cuePhaseEnd(TrainingSessionPhase ended) {
     unawaited(HapticFeedback.vibrate());
-    final cue = switch (widget.restAlerts) {
+    final cue = switch (_config.restAlerts) {
       final RestAlertCue cue => cue,
       _ => null,
     };
@@ -486,7 +533,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   /// that would alert, only if this device never asked (spec A5) and never
   /// showed it ([RestAlertExplainerMemory]).
   Future<void> _explainAlerts() async {
-    final gate = widget.alertPermission!;
+    final gate = _config.alertPermission!;
     final memory = switch (gate) {
       final RestAlertExplainerMemory memory => memory,
       _ => null,
@@ -503,10 +550,8 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     }
     if (!mounted) return;
     _setAlertPermission(state);
-    if (state != RestAlertPermission.notAsked ||
-        shown ||
-        _leaving ||
-        _dialogOpen) {
+    // Permission and device memory can resolve after Finish covered us.
+    if (state != RestAlertPermission.notAsked || shown || !_visible()) {
       return;
     }
     final l = context.l10n;
@@ -540,7 +585,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     );
     _dialogOpen = false;
     if (!mounted) return;
-    _session.catchUp();
+    if (_visible()) _session.catchUp();
     _syncAwake();
     if (allow == true) await _requestAlerts(gate);
   }
@@ -562,7 +607,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   /// requested it (iOS shows no notification switch in Settings before a
   /// request), the notification settings after a real request or denial.
   Future<void> _alertsOffTapped() async {
-    final gate = widget.alertPermission;
+    final gate = _config.alertPermission;
     if (gate == null || _alertsChipBusy) return;
     _alertsChipBusy = true;
     try {
@@ -578,7 +623,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
           await _requestAlerts(gate);
         case RestAlertPermission.denied:
           _setAlertPermission(state);
-          await _quiet(widget.openAlertSettings());
+          await _quiet(_config.openAlertSettings());
         case RestAlertPermission.granted:
           // Turned on elsewhere meanwhile: no chip, and plan with the grant.
           _setAlertPermission(state);
@@ -602,7 +647,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     _awake = want;
     unawaited(
       _quiet(
-        widget.screenAwake.setKeepAwake(want, owner: trainingPlayerAwakeOwner),
+        _config.screenAwake.setKeepAwake(want, owner: trainingPlayerAwakeOwner),
       ),
     );
   }
@@ -618,6 +663,11 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
 
   /// Field edits reach the controller at once; the durable write waits.
   void _persistSoon() {
+    if (!_enabled) return;
+    if (_terminalIntent != null) {
+      _abandonExit();
+      _syncAlert();
+    }
     _debounce?.cancel();
     _debounce = Timer(_editDebounce, () {
       _debounce = null;
@@ -640,7 +690,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
       validationError = error;
     }
     // Capture the account-pinned callback alongside its immutable value.
-    final persist = widget.onPersist;
+    final persist = _config.onPersist;
     if (intent != _SaveIntent.checkpoint) {
       _terminalIntent = intent;
       _leaving = true;
@@ -657,7 +707,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
         if (validationError != null) throw validationError;
         var stored = true;
         if (intent == _SaveIntent.complete) {
-          final complete = widget.onComplete;
+          final complete = _config.onComplete;
           if (complete == null) {
             throw StateError('Training history unavailable');
           }
@@ -730,14 +780,21 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     setState(() => _allowPop = true);
     // PopScope must rebuild before the programmatic pop.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) Navigator.of(context).pop();
+      // A reminder may have opened above the player during the write.
+      if (mounted) finishOwnRoute(context);
     });
   }
 
-  /// An explicit workout action abandons a failed exit attempt.
+  /// New work supersedes a failed exit. Even a retry before the next
+  /// debounced checkpoint must never discard those edits.
+  void _abandonExit() {
+    _terminalIntent = null;
+    _retryIntent = _SaveIntent.checkpoint;
+  }
+
   void _act(VoidCallback action) {
     if (!_enabled) return;
-    _terminalIntent = null;
+    _abandonExit();
     action();
   }
 
@@ -863,12 +920,117 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     await _persist(_SaveIntent.clear);
   }
 
+  Future<void> _editRest() async {
+    final target = _session.activeSet;
+    if (!_enabled ||
+        !_visible() ||
+        target == null ||
+        _session.phase != TrainingSessionPhase.exercise) {
+      return;
+    }
+    _sheetOpen = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _syncAwake();
+    int? chosen;
+    try {
+      chosen = await showEatovaSheet<int>(
+        context,
+        PulsRestEditor(initial: _session.restSecondsFor(target.exerciseIndex)),
+      );
+    } finally {
+      _sheetOpen = false;
+      if (mounted) {
+        if (_visible()) _session.catchUp();
+        _syncAwake();
+      }
+    }
+    if (!mounted ||
+        !_enabled ||
+        chosen == null ||
+        target != _session.activeSet ||
+        _session.phase != TrainingSessionPhase.exercise) {
+      return;
+    }
+    _abandonExit();
+    _session.setExerciseRest(target, chosen);
+    await _persist();
+  }
+
+  Future<void> _overview() async {
+    if (!_enabled || !_visible()) return;
+    _sheetOpen = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _syncAwake();
+    try {
+      await showEatovaSheet<void>(
+        context,
+        PulsOverview(session: _session, moves: _demos),
+      );
+    } finally {
+      _sheetOpen = false;
+      if (mounted) {
+        if (_visible()) _session.catchUp();
+        _syncAwake();
+      }
+    }
+  }
+
+  Future<void> _pauseWorkout() async {
+    if (!_visible() || !_enabled) return;
+    _session.catchUp();
+    if (_session.phase == TrainingSessionPhase.review) return;
+    final running = _session.isRunning;
+    final target = _session.activeSet;
+    final phase = _session.phase;
+    _sheetOpen = true;
+    _pauseOpen = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _act(_session.holdWorkout);
+    _syncAwake();
+    PulsPauseChoice? choice;
+    try {
+      choice = await showEatovaSheet<PulsPauseChoice>(
+        context,
+        PulsPauseSheet(
+          elapsed: _session.elapsed?.inSeconds ?? 0,
+          completed: _session.completedSetCount,
+          total: _session.totalSets,
+        ),
+      );
+    } finally {
+      _sheetOpen = false;
+      _pauseOpen = false;
+      if (mounted) {
+        _session.releaseWorkout();
+        _syncAwake();
+        if (_enabled && !_leaving) unawaited(_persist());
+      }
+    }
+    if (!mounted || !_enabled) return;
+    if (choice == PulsPauseChoice.finish) await _openFinishSheet();
+    if (!mounted ||
+        !_enabled ||
+        !_visible() ||
+        !running ||
+        _session.activeSet != target ||
+        _session.phase != phase) {
+      return;
+    }
+    _act(
+      phase == TrainingSessionPhase.rest
+          ? _session.start
+          : _session.startActiveSet,
+    );
+  }
+
   Future<void> _openFinishSheet() async {
     if (_sheetOpen || _dialogOpen || !_enabled || !mounted) return;
     _sheetOpen = true;
     FocusManager.instance.primaryFocus?.unfocus();
     final choice = await showPlayerFinishSheet(
       context,
+      workoutTitle: _session.workout.title,
+      elapsed: _elapsedSeconds,
       completed: _session.completedSetCount,
       skipped: _session.skippedSets.length,
       open: _session.openSetCount,
@@ -878,7 +1040,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
       note: _note,
       onNoteChanged: _persistSoon,
       records: sessionPersonalRecords(
-        history: widget.history,
+        history: _config.history,
         workout: _session.workout,
         sets: _session.completedSets
             .map(_session.actualFor)
@@ -920,20 +1082,111 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
 
   // --- List -----------------------------------------------------------------
 
+  VoidCallback? _demoFor(int index) {
+    final move = _demos[index];
+    return move == null ? null : () => unawaited(_openDemo(move));
+  }
+
+  Future<void> _openDemo(ExerciseMove move) async {
+    if (!_enabled || !_visible()) return;
+    _sheetOpen = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_debounce != null) unawaited(_persist());
+    _syncAwake();
+    try {
+      await showExerciseDemo(context, move, session: _demoSession);
+    } finally {
+      _sheetOpen = false;
+      // Apply any elapsed deadline as unseen before a foreground tick can
+      // start the next interval. An explicit pause stays paused.
+      if (mounted && _visible()) {
+        _session.catchUp();
+        _syncAwake();
+      }
+    }
+  }
+
   GlobalKey _rowKey(TrainingSetReference reference) =>
       _rowKeys.putIfAbsent(reference, GlobalKey.new);
 
-  /// The active row sits above the rest bar and the keyboard (spec A3).
-  void _scrollToActive() {
+  /// On a short screen the user may have scrolled beyond the timer to
+  /// reach Start. Bring it and as much of the demonstration back as fits.
+  void _revealInterval() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_scroll.hasClients ||
+          !_session.isRunning ||
+          _session.phase != TrainingSessionPhase.exercise) {
+        return;
+      }
+      final timer = _interval.currentContext?.findRenderObject();
+      final area = _scroll.position.context.notificationContext
+          ?.findRenderObject();
+      if (timer is! RenderBox ||
+          area is! RenderBox ||
+          !timer.attached ||
+          !area.attached) {
+        return;
+      }
+      final end =
+          timer.localToGlobal(Offset(0, timer.size.height)).dy -
+          area.localToGlobal(Offset.zero).dy +
+          _scroll.offset;
+      final y = (end + kSpace8 - _scroll.position.viewportDimension).clamp(
+        0.0,
+        _scroll.position.maxScrollExtent,
+      );
+      if ((_scroll.offset - y).abs() < 1) return;
+      if (reducedMotion(context)) {
+        _scroll.jumpTo(y);
+        return;
+      }
+      unawaited(
+        _scroll.animateTo(
+          y,
+          duration: const Duration(milliseconds: 190),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    });
+  }
+
+  /// Start each exercise at its demonstration. Only adjust subsequent sets
+  /// if the actual input row is obscured by the keyboard or the rest bar.
+  void _scrollToActive({bool newExercise = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
       final active = _session.activeSet;
-      final target = active == null ? null : _rowKeys[active]?.currentContext;
-      if (!mounted || target == null) return;
+      if (active == null) return;
+      final target = _rowKeys[active]?.currentContext;
+      if (target == null) return;
+      final row = target.findRenderObject();
+      final area = _scroll.position.context.notificationContext
+          ?.findRenderObject();
+      if (row is! RenderBox ||
+          area is! RenderBox ||
+          !row.attached ||
+          !area.attached) {
+        return;
+      }
+      final top =
+          row.localToGlobal(Offset.zero).dy -
+          area.localToGlobal(Offset.zero).dy;
+      final bottom = top + row.size.height;
+      final viewport = _scroll.position.viewportDimension;
+      final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+      if (!keyboard &&
+          ((newExercise && active.setIndex == 0) ||
+              bottom + _scroll.offset <= viewport)) {
+        if (_scroll.offset != 0) _scroll.jumpTo(0);
+        return;
+      }
+      if (top >= 0 && bottom <= viewport) return;
       unawaited(
         Scrollable.ensureVisible(
           target,
-          alignment: 0.35,
-          duration: motionDuration(context, const Duration(milliseconds: 220)),
+          alignment: bottom > viewport ? .95 : .05,
+          duration: motionDuration(context, const Duration(milliseconds: 190)),
           curve: Curves.easeOutCubic,
         ),
       );
@@ -946,6 +1199,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
       _act(_session.completeActiveSet);
     },
     start: () {
+      if (!_activeValid) return;
       FocusManager.instance.primaryFocus?.unfocus();
       _act(_session.startActiveSet);
     },
@@ -969,6 +1223,16 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
           ? _invalid.remove((reference, cell))
           : _invalid.add((reference, cell));
       if (!changed || !mounted) return;
+      // The timer can log a set while its field is still focused, including
+      // after a chained rest. An invalid optional weight must never commit
+      // the last valid partial input or a previous workout's prefill.
+      if (!valid &&
+          cell == 'weight' &&
+          reference == _session.activeSet &&
+          (_session.activeExercise?.isTimed ?? false)) {
+        _session.setCurrentActual();
+        _persistSoon();
+      }
       // An unmounting field reports while the tree is locked; the set is
       // current at once (a finish sheet opening after this frame reads it).
       if (WidgetsBinding.instance.schedulerPhase ==
@@ -1012,6 +1276,24 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     return active == null || !_invalid.any((cell) => cell.$1 == active);
   }
 
+  String _nextValues(TrainingSetReference active) {
+    final l = context.l10n;
+    final ex = _session.workout.exercises[active.exerciseIndex];
+    final weight = _session.shownWeight(active);
+    final duration = ex.durationSeconds;
+    if (duration != null) {
+      return [
+        l.trainingHistorySetSeconds(duration),
+        if (weight != null)
+          l.trainingHistoryWeightValue(formatTrainingWeight(weight, l)),
+      ].join(' · ');
+    }
+    final reps = _session.shownReps(active) ?? ex.reps!;
+    return weight == null
+        ? l.trainingHistoryRepsValue(reps)
+        : l.trainingHistorySetRepsWeight(reps, formatTrainingWeight(weight, l));
+  }
+
   PlayerRestState? _restState() {
     final active = _session.activeSet;
     if (_session.phase != TrainingSessionPhase.rest || active == null) {
@@ -1019,9 +1301,17 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     }
     return PlayerRestState(
       seconds: _session.displaySeconds,
+      plannedSeconds: _session.phaseDuration.inSeconds,
+      nextMove: _demos[active.exerciseIndex],
       running: _session.isRunning,
       nextExercise: _session.workout.exercises[active.exerciseIndex].name,
       nextSet: active.setIndex + 1,
+      nextValues: _nextValues(active),
+      onPause: () => _act(_session.pause),
+      onUndo: _session.lastCompleted == null
+          ? null
+          : () => _act(_session.undoLastCompleted),
+      onShowDemo: _demoFor(active.exerciseIndex),
       alertsOff: _alertsOff,
       enabled: _enabled,
       onShorter: () => _act(() => _session.adjustRest(-_restStep)),
@@ -1038,6 +1328,9 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _elapsedTimer?.cancel();
+    _elapsedSeconds.dispose();
+    _demoSession.dispose();
     _coverAnimation?.removeListener(_routeCoverageChanged);
     _debounce?.cancel();
     _session.removeListener(_sessionChanged);
@@ -1047,7 +1340,7 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     if (!_leaving && _terminalIntent == null) {
       try {
         final snapshot = _recoverySnapshot();
-        final persist = widget.onPersist;
+        final persist = _config.onPersist;
         _writes = _writes
             .then((_) => persist(snapshot))
             .catchError((Object _) => false);
@@ -1056,12 +1349,12 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
       }
     }
     // A player never leaves an alert behind (account switch, sign-out).
-    unawaited(_quiet(widget.restAlerts.cancelRestAlert(_alertId)));
-    unawaited(_quiet(widget.restAlerts.cancelRestAlert(_followUpId)));
+    unawaited(_quiet(_config.restAlerts.cancelRestAlert(_alertId)));
+    unawaited(_quiet(_config.restAlerts.cancelRestAlert(_followUpId)));
     if (_awake) {
       unawaited(
         _quiet(
-          widget.screenAwake.setKeepAwake(
+          _config.screenAwake.setKeepAwake(
             false,
             owner: trainingPlayerAwakeOwner,
           ),
@@ -1074,55 +1367,84 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
+  // Only the presentation order follows the current exercise. The stored
+  // ledger, target references and field keys remain in their original order.
+  Widget _sequence(BuildContext context, double available) {
     final t = context.t;
-    final rest = _restState();
-    final running = _session.isRunning;
-    final canResume =
-        !running &&
-        _session.phase != TrainingSessionPhase.review &&
-        _session.remaining > Duration.zero &&
-        (_session.phase == TrainingSessionPhase.rest ||
-            (_session.exercise.isTimed &&
-                _session.remaining < _session.phaseDuration));
-    final list = SingleChildScrollView(
+    final l = context.l10n;
+    final active = _session.activeSet?.exerciseIndex;
+    final length = _session.workout.exercises.length;
+    final next = active == null ? length : active + 1;
+    final past = active ?? length;
+    final actions = _actions;
+    Widget card(int e) => PlayerExerciseCard(
+      key: ValueKey('training-player-exercise-$e'),
+      session: _session,
+      exerciseIndex: e,
+      move: _demos[e],
+      viewportHeight: available,
+      restSeconds: _session.restSecondsFor(e),
+      onOverview: () => unawaited(_overview()),
+      onTimerChanged: (seconds) {
+        if (!_enabled || !_visible()) return;
+        final target = _session.activeSet;
+        if (target == null || target.exerciseIndex != e) return;
+        _act(() => _session.setExerciseTimer(target, seconds));
+      },
+      onRestTap: _session.phase == TrainingSessionPhase.exercise
+          ? () => unawaited(_editRest())
+          : null,
+      motionActive: _enabled && !_restExpanded && _routeCurrent,
+      intervalKey: _interval,
+      onShowDemo: _demoFor(e),
+      lastTime: e < _lastTime.length ? _lastTime[e] : const [],
+      progression: e < _progression.length ? _progression[e] : null,
+      onApplyProgression: _applySuggestion,
+      actions: actions,
+      expanded: _expanded.contains(e),
+      onToggleExpanded: () => setState(
+        () => _expanded.contains(e) ? _expanded.remove(e) : _expanded.add(e),
+      ),
+      notesOpen: _notesOpen.contains(e),
+      onToggleNotes: () => setState(
+        () => _notesOpen.contains(e) ? _notesOpen.remove(e) : _notesOpen.add(e),
+      ),
+      rowKey: _rowKey,
+      activeValid: _activeValid,
+      enabled: _enabled,
+      copyRevision: _copyRevision,
+    );
+    Widget section(String title) => Padding(
+      padding: const EdgeInsets.fromLTRB(4, 22, 4, 0),
+      child: HeadingSemantics(
+        level: 2,
+        child: Text(title, style: AppType.section(t.ink)),
+      ),
+    );
+    return SingleChildScrollView(
       key: const ValueKey('training-player-list'),
       controller: _scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (var e = 0; e < _session.workout.exercises.length; e++) ...[
-            PlayerExerciseCard(
-              key: ValueKey('training-player-exercise-$e'),
-              session: _session,
-              exerciseIndex: e,
-              lastTime: e < _lastTime.length ? _lastTime[e] : const [],
-              progression: e < _progression.length ? _progression[e] : null,
-              onApplyProgression: _applySuggestion,
-              actions: _actions,
-              expanded: _expanded.contains(e),
-              onToggleExpanded: () => setState(
-                () => _expanded.contains(e)
-                    ? _expanded.remove(e)
-                    : _expanded.add(e),
-              ),
-              notesOpen: _notesOpen.contains(e),
-              onToggleNotes: () => setState(
-                () => _notesOpen.contains(e)
-                    ? _notesOpen.remove(e)
-                    : _notesOpen.add(e),
-              ),
-              rowKey: _rowKey,
-              activeValid: _activeValid,
-              enabled: _enabled,
-              copyRevision: _copyRevision,
-            ),
-            const SizedBox(height: 12),
+          if (active != null) card(active),
+          if (next < length) ...[
+            section(l.trainingPlayerNext),
+            for (var e = next; e < length; e++) ...[
+              if (e != next) Divider(color: t.line, height: 1),
+              card(e),
+            ],
           ],
+          if (past > 0) ...[
+            section(l.trainingPlayerEarlier),
+            for (var e = past - 1; e >= 0; e--) ...[
+              if (e < past - 1) Divider(height: 1, color: t.line),
+              card(e),
+            ],
+          ],
+          const SizedBox(height: 12),
           if (!_completionValuesValid) ...[
             SignalNote(
               l.trainingActualMissing,
@@ -1155,114 +1477,189 @@ class _TrainingPlayerScreenState extends State<TrainingPlayerScreen>
         ],
       ),
     );
+  }
 
-    return PopScope(
-      canPop: _allowPop,
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
-        if (_restExpanded) {
-          setState(() => _restExpanded = false);
-        } else if (!_leaving) {
-          unawaited(_leave());
-        }
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.t;
+    final rest = _restState();
+    final running = _session.isRunning;
+    final canResume =
+        !running &&
+        _session.phase != TrainingSessionPhase.review &&
+        _session.remaining > Duration.zero &&
+        (_session.phase == TrainingSessionPhase.rest ||
+            (_session.exercise.isTimed &&
+                _session.remaining < _session.phaseDuration));
+
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlayerHeader(
+          title: _session.workout.title,
+          done: _session.completedSetCount,
+          total: _session.totalSets,
+          elapsed: _elapsedSeconds,
+          enabled: _enabled,
+          backEnabled: !_leaving,
+          onBack: () => unawaited(_leave()),
+          onFinish: () => unawaited(_openFinishSheet()),
+          onDiscard: () => unawaited(_discard()),
+          onPauseWorkout: () => unawaited(_pauseWorkout()),
+          onPause: running ? () => _act(_session.pause) : null,
+          onResume: canResume
+              ? () => _act(
+                  _session.phase == TrainingSessionPhase.rest
+                      ? _session.start
+                      : _session.startActiveSet,
+                )
+              : null,
+        ),
+        if (_saveFailed)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: SignalNote(
+              l.trainingTimerSaveFailed,
+              key: const ValueKey('training-timer-save-error'),
+              tone: t.danger,
+              icon: AppIcons.error,
+              boxed: true,
+              liveRegion: true,
+              action: SoftPillButton(
+                key: const ValueKey('training-timer-retry'),
+                onTap: _pendingWrites > 0
+                    ? null
+                    : () => unawaited(_persist(_retryIntent)),
+                icon: AppIcons.refresh,
+                label: l.trainingTimerRetry,
+              ),
+            ),
+          ),
+      ],
+    );
+    final rowHeight = MediaQuery.textScalerOf(context).scale(40) + 32;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final body = LayoutBuilder(
+      builder: (context, constraints) {
+        // The bar never takes the list's active row: the
+        // keyboard shrinks the body while the next weight
+        // is typed. Without room for one of its controls
+        // it waits for the keyboard to close.
+        final room = constraints.maxHeight - rowHeight;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, box) => _sequence(context, box.maxHeight),
+              ),
+            ),
+            if (rest != null && !_restExpanded && room >= _restBarMinHeight)
+              ConstrainedBox(
+                // Large text: the bar scrolls instead of
+                // eating the list (the full view is one
+                // tap away).
+                constraints: BoxConstraints(
+                  maxHeight: math.min(
+                    MediaQuery.sizeOf(context).height * 0.4,
+                    room,
+                  ),
+                ),
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(
+                    begin: reducedMotion(context) ? 1.0 : .65,
+                    end: 1.0,
+                  ),
+                  duration: motionDuration(
+                    context,
+                    const Duration(milliseconds: 170),
+                  ),
+                  curve: Curves.easeOutCubic,
+                  builder: (_, value, child) =>
+                      Opacity(opacity: value, child: child),
+                  child: PlayerRestBar(
+                    rest: rest,
+                    onExpand: () {
+                      FocusManager.instance.primaryFocus?.unfocus();
+                      setState(() => _restExpanded = true);
+                    },
+                  ),
+                ),
+              ),
+          ],
+        );
       },
-      child: Scaffold(
-        backgroundColor: t.bg,
-        body: SafeArea(
-          child: ReadableWidth(
-            child: Stack(
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+    );
+
+    return ExerciseDemoScope(
+      session: _demoSession,
+      child: PopScope(
+        canPop: _allowPop,
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) return;
+          if (_restExpanded) {
+            setState(() => _restExpanded = false);
+          } else if (!_leaving) {
+            unawaited(_leave());
+          }
+        },
+        child: Scaffold(
+          backgroundColor: t.bg,
+          body: DecoratedBox(
+            decoration: const BoxDecoration(gradient: Puls.background),
+            child: SafeArea(
+              child: ReadableWidth(
+                child: Stack(
                   children: [
-                    PlayerHeader(
-                      title: _session.workout.title,
-                      done: _session.completedSetCount,
-                      total: _session.totalSets,
-                      elapsed: () => _session.elapsed,
-                      enabled: _enabled,
-                      backEnabled: !_leaving,
-                      onBack: () => unawaited(_leave()),
-                      onFinish: () => unawaited(_openFinishSheet()),
-                      onDiscard: () => unawaited(_discard()),
-                      onPause: running ? () => _act(_session.pause) : null,
-                      onResume: canResume
-                          ? () => _act(
-                              _session.phase == TrainingSessionPhase.rest
-                                  ? _session.start
-                                  : _session.startActiveSet,
-                            )
-                          : null,
-                    ),
-                    if (_saveFailed)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                        child: SignalNote(
-                          l.trainingTimerSaveFailed,
-                          key: const ValueKey('training-timer-save-error'),
-                          tone: t.danger,
-                          icon: AppIcons.error,
-                          boxed: true,
-                          liveRegion: true,
-                          action: SoftPillButton(
-                            key: const ValueKey('training-timer-retry'),
-                            onTap: _pendingWrites > 0
-                                ? null
-                                : () => unawaited(_persist(_retryIntent)),
-                            icon: AppIcons.refresh,
-                            label: l.trainingTimerRetry,
-                          ),
-                        ),
-                      ),
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          // The bar never takes the list's active row: the
-                          // keyboard shrinks the body while the next weight
-                          // is typed. Without room for one of its controls
-                          // it waits for the keyboard to close.
-                          final room =
-                              constraints.maxHeight -
-                              MediaQuery.textScalerOf(context).scale(40) -
-                              32;
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(child: list),
-                              if (rest != null &&
-                                  !_restExpanded &&
-                                  room >= _restBarMinHeight)
+                    ExcludeFocus(
+                      excluding: _restExpanded,
+                      child: ExcludeSemantics(
+                        excluding: _restExpanded,
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            // A long title and a failed checkpoint can exceed the
+                            // entire space above the keyboard. Keep Retry in view
+                            // and leave a usable row below, even during a rest.
+                            final reserve =
+                                rowHeight +
+                                (rest != null && !keyboard
+                                    ? _restBarMinHeight
+                                    : 0);
+                            final height = constraints.maxHeight;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
                                 ConstrainedBox(
-                                  // Large text: the bar scrolls instead of
-                                  // eating the list (the full view is one
-                                  // tap away).
                                   constraints: BoxConstraints(
-                                    maxHeight: math.min(
-                                      MediaQuery.sizeOf(context).height * 0.4,
-                                      room,
-                                    ),
+                                    maxHeight:
+                                        height -
+                                        math.min(height * 0.6, reserve),
                                   ),
-                                  child: PlayerRestBar(
-                                    rest: rest,
-                                    onExpand: () =>
-                                        setState(() => _restExpanded = true),
+                                  child: SingleChildScrollView(
+                                    primary: false,
+                                    reverse: _saveFailed,
+                                    child: header,
                                   ),
                                 ),
-                            ],
-                          );
-                        },
+                                Expanded(child: body),
+                              ],
+                            );
+                          },
+                        ),
                       ),
                     ),
+                    if (rest != null && _restExpanded)
+                      Positioned.fill(
+                        child: PlayerRestView(
+                          rest: rest,
+                          onCollapse: () =>
+                              setState(() => _restExpanded = false),
+                        ),
+                      ),
                   ],
                 ),
-                if (rest != null && _restExpanded)
-                  Positioned.fill(
-                    child: PlayerRestView(
-                      rest: rest,
-                      onCollapse: () => setState(() => _restExpanded = false),
-                    ),
-                  ),
-              ],
+              ),
             ),
           ),
         ),

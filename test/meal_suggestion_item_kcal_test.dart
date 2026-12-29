@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
 import 'package:eatova/src/widgets/kcal/meal_suggestion_item.dart';
 import 'package:eatova/src/widgets/design/design.dart';
@@ -132,6 +133,26 @@ void main() {
   );
 
   // ─── Gap 3: bounds ───────────────────────────────────────────────────
+
+  testWidgets('Die Portionsgrenze gilt auch für wiederverwendete Einträge', (
+    tester,
+  ) async {
+    final cereal = MealAnalysisResult.manualEntry(
+      name: 'Müsli',
+      kcalPer100G: 400,
+      grams: 1,
+      carbsPer100G: 52,
+    );
+    final logged = await pumpItem(tester, cereal);
+    // The label gives 1040 g of carbs. Scaling the rounded 0.5 g would
+    // yield exactly 1000 g and hide the excess.
+    await tippeGramm(tester, '2000');
+    expect(find.text(deL10n.foodMacroRangeHint), findsOneWidget);
+    expect(tester.widget<AppIconButton>(find.byKey(_addKey)).onTap, isNull);
+    await tippeGramm(tester, '1500');
+    await tester.tap(find.byKey(_addKey));
+    expect(logged.single.carbs, '780 g');
+  });
 
   testWidgets('1200 g sind gueltig und ungeklemmt; 12000 g und 0 g werden '
       'abgelehnt statt still auf eine Grenze geklemmt', (tester) async {

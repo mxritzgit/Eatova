@@ -84,27 +84,27 @@ class DraftFoodItem {
 
   bool get isEstimate => selected.origin == DraftItemOrigin.estimate;
 
-  int get caloriesKcal =>
-      clampMealCaloriesKcal(selected.kcalPer100G * grams / 100);
+  // Show the actual amount in the draft. Only the diary projection clamps.
+  int get caloriesKcal => (selected.kcalPer100G * grams / 100).round();
 
   /// Macros in grams for [grams]; null means unknown, not 0 g. A product or
   /// favorite without one takes the line's estimate ([hasEstimatedMacros]).
-  double? get proteinG => _forGrams(_macrosPer100G.protein);
-  double? get carbsG => _forGrams(_macrosPer100G.carbs);
-  double? get fatG => _forGrams(_macrosPer100G.fat);
+  double? get proteinG => _forGrams(macrosPer100G.protein);
+  double? get carbsG => _forGrams(macrosPer100G.carbs);
+  double? get fatG => _forGrams(macrosPer100G.fat);
 
   /// A macro of [selected] is unknown and comes from the line's AI estimate.
-  bool get hasEstimatedMacros => _macrosPer100G.estimated;
+  bool get hasEstimatedMacros => macrosPer100G.estimated;
 
   double? _forGrams(double? per100G) =>
-      per100G == null ? null : clampMealMacroG(per100G * grams / 100);
+      per100G == null ? null : per100G * grams / 100;
 
   /// [selected]'s macros per 100 g, a missing one taken from the estimate
   /// among [candidates] when the data allows it: all three together may not
   /// carry more energy (4/4/9 kcal per g) than [_macroEnergySlack] times the
   /// source's kcal, or the estimate describes another food.
   ({double? protein, double? carbs, double? fat, bool estimated})
-  get _macrosPer100G {
+  get macrosPer100G {
     final own = selected;
     final known = (
       protein: own.proteinPer100G,
@@ -155,7 +155,12 @@ class DraftFoodItem {
   );
 
   /// The diary component; the brand joins the name unless already in it.
-  MealComponent toComponent() {
+  MealComponent toComponent() => _component(preview: false);
+
+  MealComponent _component({required bool preview}) {
+    double? macro(double? value) =>
+        preview || value == null ? value : clampMealMacroG(value);
+
     final brand = selected.brand?.trim();
     final title = selected.title.trim();
     final named =
@@ -167,11 +172,11 @@ class DraftFoodItem {
     return MealComponent(
       name: clampMealName(named, fallback: described.name),
       grams: grams,
-      caloriesKcal: caloriesKcal,
+      caloriesKcal: preview ? caloriesKcal : clampMealCaloriesKcal(caloriesKcal),
       kcalPer100G: selected.kcalPer100G,
-      proteinG: proteinG,
-      carbsG: carbsG,
-      fatG: fatG,
+      proteinG: macro(proteinG),
+      carbsG: macro(carbsG),
+      fatG: macro(fatG),
     );
   }
 }
@@ -358,19 +363,30 @@ class MealDescriptionDraft {
   int get caloriesKcal =>
       items.fold<int>(0, (sum, item) => sum + item.caloriesKcal);
 
-  /// Every line a measured 0 (a water product or favorite): logs as 0 kcal,
-  /// like the same product from search or barcode. One estimate's 0 is
-  /// unknown and keeps the draft out.
+  /// A product or favorite can state zero or round to zero for the
+  /// current portion. The model's zero is still unknown.
   bool get isMeasuredZero =>
       items.isNotEmpty &&
-      caloriesKcal == 0 &&
-      items.every((item) => item.selected.explicitZeroKcal);
+      items.every((item) {
+        final source = item.selected;
+        return !item.isEstimate &&
+            isPlausiblePortionGrams(item.grams) &&
+            (source.explicitZeroKcal ||
+                isLoggableKcalPer100G(source.kcalPer100G)) &&
+            item.caloriesKcal == 0;
+      });
+
+  MealTotalOverflow? get overflow => MealTotalOverflow.check(
+    items.map((item) => item._component(preview: true)),
+  );
 
   /// Whether [toResult] passes the log guards (`caloriesKcal > 0`, or a
   /// measured 0). A draft whose 0 kcal is the model's (water it read) is not
   /// loggable, like a scan of it.
   bool get isLoggable =>
-      items.isNotEmpty && (caloriesKcal > 0 || isMeasuredZero);
+      items.isNotEmpty &&
+      overflow == null &&
+      (caloriesKcal > 0 || isMeasuredZero);
 
   MealDescriptionDraft replaceItem(int index, DraftFoodItem item) =>
       MealDescriptionDraft(
@@ -410,7 +426,7 @@ class MealDescriptionDraft {
   MealAnalysisResult toResult() {
     final summed = meal.base.adjustedToItems([
       for (final item in items) item.toComponent(),
-    ]);
+    ], allowMacroRescale: false);
     final productBacked =
         items.isNotEmpty && items.every((item) => _isProductBacked(item));
     // Per 100 g of the whole meal where every line knows the macro, so a
@@ -435,7 +451,11 @@ class MealDescriptionDraft {
       mealName: _mealName(summed.mealName),
       caloriesKcal: summed.caloriesKcal,
       estimatedGrams: summed.estimatedGrams,
-      kcalPer100G: summed.kcalPer100G,
+      // A tiny measured serving can round to zero. Preserve the label's
+      // density for reuse instead of deriving it from the rounded total.
+      kcalPer100G: items.length == 1 && !items.single.isEstimate
+          ? items.single.selected.kcalPer100G
+          : summed.kcalPer100G,
       protein: summed.protein,
       carbs: summed.carbs,
       fat: summed.fat,

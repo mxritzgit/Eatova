@@ -15,6 +15,7 @@ const _personalSlots = [
   'weekly_result_seen',
   'weigh_in_reminder',
   'ai_consent',
+  'pending_ai_withdrawal',
   'coach_quota',
   'plan_status',
   'paywall_prompt',
@@ -88,7 +89,7 @@ void _purgeTests({required bool atomic}) {
       await LocalCache(atomic ? storage : _PlainStore(storage), 'A').clear();
 
       expect(storage.snapshot, beforeB);
-      expect(beforeB, hasLength(30), reason: 'Every B domain has seeded data.');
+      expect(beforeB, hasLength(31), reason: 'Every B domain has seeded data.');
     },
   );
 
@@ -113,6 +114,7 @@ void _purgeTests({required bool atomic}) {
               const {
                 'eatova.v1.outbox.A',
                 'eatova.v1.pending_stats.A',
+                'eatova.v1.pending_ai_withdrawal.A',
                 'eatova.v1.training_history_deletions.A',
               }.contains(entry.key),
         ),
@@ -124,7 +126,7 @@ void _purgeTests({required bool atomic}) {
       ).clear(preserveOutbox: true);
 
       expect(storage.snapshot, expected);
-      expect(expected, hasLength(33));
+      expect(expected, hasLength(35));
     },
   );
 }

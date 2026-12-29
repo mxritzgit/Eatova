@@ -4,6 +4,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/favorite_meal.dart';
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
@@ -246,6 +247,13 @@ void main() {
       commit.completeError(StateError('synthetic disk failure'));
       await tester.pumpAndSettle();
       expect(closedWith, isNull);
+      expect(
+        find.descendant(
+          of: key('manual-meal-sheet'),
+          matching: find.text(deL10n.commonLocalSaveFailed),
+        ),
+        findsOneWidget,
+      );
       expect(
         tester.widget<TextField>(key('manual-meal-name')).controller!.text,
         'Saved draft',

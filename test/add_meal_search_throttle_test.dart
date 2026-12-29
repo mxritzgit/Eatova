@@ -161,8 +161,6 @@ void main() {
 
     // Und derselbe Begriff ein zweites Mal wird aus dem Sitzungs-Gedaechtnis
     // beantwortet: „leer" ist eine Antwort, die man nicht neu holen muss.
-    // (Mutationslauf T4, 2026-09-01: der Kurzschluss ueber `_emptyQueryCache`
-    // liess sich ersatzlos streichen, ohne dass ein Fall rot wurde.)
     await tester.enterText(
       find.byKey(const ValueKey('kcal-product-search-input')),
       'Bauernmozzarella X',
@@ -233,11 +231,26 @@ void main() {
       isNull,
       reason: 'direkt nach dem 429 bleibt "Erneut versuchen" gesperrt',
     );
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    expect(dienst.aufrufe, 1, reason: 'auch die Tastatur hält die Pause ein');
     await tester.pump(const Duration(seconds: 5));
     expect(tester.widget<SoftPillButton>(retry).onTap, isNotNull);
     await tester.tap(retry);
     await tester.pumpAndSettle();
     expect(dienst.aufrufe, 2, reason: 'der Nutzer hat bewusst neu gesucht');
+  });
+
+  testWidgets('a cleared search stops during the retry pause', (tester) async {
+    final service = _ZaehlenderProduktdienst(fehler: const SocketException(''));
+    await _pumpeSheet(tester, service);
+    final input = find.byKey(const ValueKey('kcal-product-search-input'));
+    await tester.enterText(input, 'Milch');
+    await tester.pump(const Duration(milliseconds: 1100));
+    expect(service.aufrufe, 1);
+    await tester.enterText(input, '');
+    await tester.pump(const Duration(seconds: 1));
+    expect(service.aufrufe, 1);
   });
 
   testWidgets('unreachable search offers retry and the manual form', (

@@ -42,6 +42,7 @@ class OwnFoodSections extends StatefulWidget {
     this.remainingKcal,
     this.onTakeUsual,
     this.expandedKey,
+    this.empty,
     this.gap = 20,
   });
 
@@ -71,6 +72,9 @@ class OwnFoodSections extends StatefulWidget {
 
   /// The sheet's open row ([ownFoodItemKey]), for the hairline fade.
   final String? expandedKey;
+
+  /// Shown only if neither suggestions nor saved foods are available.
+  final Widget? empty;
 
   /// Space below each section.
   final double gap;
@@ -122,6 +126,9 @@ class _OwnFoodSectionsState extends State<OwnFoodSections> {
     final t = context.t;
     final l10n = context.l10n;
     final value = _current();
+    if (value.frequent.isEmpty && value.fitting.isEmpty) {
+      return widget.empty ?? const SizedBox.shrink();
+    }
     final usual = widget.onTakeUsual == null ? null : value.usual;
     final remaining = widget.remainingKcal;
     return Column(

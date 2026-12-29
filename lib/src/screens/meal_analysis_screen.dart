@@ -475,6 +475,10 @@ class MealAnalysisScreen extends StatelessWidget {
         carbsG: macros.carbsG,
         fatG: macros.fatG,
         kcal: dailyConsumedKcal,
+        proteinMissing: macros.proteinMissing,
+        carbsMissing: macros.carbsMissing,
+        fatMissing: macros.fatMissing,
+        entriesMissingMacros: macros.entriesMissingMacros,
       ),
     );
   }
@@ -616,8 +620,7 @@ class MealAnalysisScreen extends StatelessWidget {
               ],
             ),
           );
-    // "Heute noch n KI-Analysen" sits above the camera button, in the
-    // clearance the diary keeps anyway.
+    // At large text sizes the remaining analyses can take several lines.
     final dock = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -640,8 +643,7 @@ class MealAnalysisScreen extends StatelessWidget {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        // The floating tab bar's band (from the shell): the dock floats on
-        // it and the diary scrolls under both.
+        // Reserve the floating tab bar's band below the dock.
         final navInset = MediaQuery.paddingOf(context).bottom;
         // Very short windows (landscape) keep the dock at the diary's end
         // instead of letting it cover most of the view.
@@ -651,69 +653,57 @@ class MealAnalysisScreen extends StatelessWidget {
         final t = context.t;
         // Keep the scrollable and diary at the same element paths when the
         // keyboard or rotation changes available space, even in a hidden tab.
-        final body = Stack(
-          children: [
-            Positioned.fill(
-              child: SingleChildScrollView(
-                key: const ValueKey('food-diary-scroll'),
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  TabChrome.topInset(context),
-                  20,
-                  navInset +
-                      (floating ? FoodEntryDock.height + _dockClearance : 20),
-                ),
-                // Own layer: scrolling moves the recorded diary instead of
-                // re-recording it every frame.
-                child: RepaintBoundary(
-                  child: Column(
-                    key: const ValueKey('food-diary-content'),
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: livelyStagger([
-                      ...chrome,
-                      diary,
-                      floating
-                          ? const SizedBox.shrink()
-                          : const SizedBox(height: 20),
-                      floating ? const SizedBox.shrink() : dock,
-                  ]),
+        // The dock takes its actual height. Keep the viewport's default
+        // clip so it cannot paint buttons outside its hit-test area.
+        final body = ClipRect(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  key: const ValueKey('food-diary-scroll'),
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    TabChrome.topInset(context),
+                    20,
+                    floating ? 0 : navInset + 20,
                   ),
-                ),
-              ),
-            ),
-            // The design's fade behind the dock: the diary dissolves into
-            // the page before it reaches the dock and the bar.
-            if (floating)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: navInset + FoodEntryDock.height + _dockClearance,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    key: const ValueKey('food-dock-fade'),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: const [0, 0.4, 1],
-                        colors: [t.bg.withValues(alpha: 0), t.bg, t.bg],
-                      ),
+                  child: RepaintBoundary(
+                    child: Column(
+                      key: const ValueKey('food-diary-content'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: livelyStagger([
+                        ...chrome,
+                        diary,
+                        if (!floating) ...[const SizedBox(height: 20), dock],
+                      ]),
                     ),
                   ),
                 ),
               ),
-            if (floating)
-              Positioned(
-                left: 14,
-                right: 14,
-                bottom: navInset,
-                child: LivelyStaggerItem(
-                  index: LivelyStaggerScope.maxIndex,
-                child: ReadableWidth(child: dock),
-              ),
-              ),
-          ],
+              if (floating)
+                Container(
+                  key: const ValueKey('food-dock-fade'),
+                  alignment: Alignment.bottomCenter,
+                  constraints: BoxConstraints(
+                    minHeight: navInset + FoodEntryDock.height + _dockClearance,
+                  ),
+                  padding: EdgeInsets.fromLTRB(14, 8, 14, navInset),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: const [0, 0.4, 1],
+                      colors: [t.bg.withValues(alpha: 0), t.bg, t.bg],
+                    ),
+                  ),
+                  child: LivelyStaggerItem(
+                    index: LivelyStaggerScope.maxIndex,
+                    child: ReadableWidth(child: dock),
+                  ),
+                ),
+            ],
+          ),
         );
         return SizedBox(
           key: const ValueKey('kcal-page-fill'),
@@ -787,9 +777,10 @@ class _RequestListenerState<T extends Object>
   }
 
   void _pruefe() {
+    if (!mounted) return;
     final anfrage = widget.request;
     final value = anfrage?.value;
-    if (value == null || !mounted) return;
+    if (value == null) return;
     // Reset first, then open: the sheet is async, and a second notify in
     // between would otherwise open it twice.
     anfrage!.value = null;

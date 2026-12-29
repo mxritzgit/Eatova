@@ -195,10 +195,6 @@ class _MacroSplitBlock extends StatelessWidget {
 
   final int protein, carbs, fat;
 
-  /// `Expanded` with flex 0 makes its child unbounded and throws in a Row; a
-  /// macro goal of 0 g is allowed, so the bar must survive it.
-  static int _flex(int value) => value < 1 ? 1 : value;
-
   @override
   Widget build(BuildContext context) {
     final t = context.t;
@@ -232,21 +228,15 @@ class _MacroSplitBlock extends StatelessWidget {
                 height: 9,
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 2,
                   children: <Widget>[
-                    Expanded(
-                      flex: _flex(protein),
-                      child: ColoredBox(color: t.protein),
-                    ),
-                    const SizedBox(width: 2),
-                    Expanded(
-                      flex: _flex(carbs),
-                      child: ColoredBox(color: t.carbs),
-                    ),
-                    const SizedBox(width: 2),
-                    Expanded(
-                      flex: _flex(fat),
-                      child: ColoredBox(color: t.fat),
-                    ),
+                    for (final (grams, color) in [
+                      (protein, t.protein),
+                      (carbs, t.carbs),
+                      (fat, t.fat),
+                    ])
+                      if (grams > 0)
+                        Expanded(flex: grams, child: ColoredBox(color: color)),
                   ],
                 ),
               ),

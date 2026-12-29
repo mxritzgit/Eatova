@@ -86,4 +86,24 @@ void main() {
       expect(picks, [AppEntry.photo, AppEntry.weighIn]);
     });
   });
+
+  test('Ausstehende Kurzbefehle enden mit der Sitzung', () async {
+    var now = DateTime(2026, 12, 26, 12);
+    await withClock(Clock(() => now), () async {
+      final plugin = _FakeQuickActions();
+      final shortcuts = PlatformAppShortcuts(plugin: plugin);
+      await shortcuts.show(appShortcutsFor(deL10n));
+      plugin.handler!(AppEntry.photo.id);
+      final clearing = shortcuts.clear();
+      plugin.handler!(AppEntry.barcode.id);
+      await clearing;
+      expect(shortcuts.takePendingPick(), isNull);
+      await shortcuts.show(appShortcutsFor(deL10n));
+      plugin.handler!(AppEntry.photo.id);
+      expect(shortcuts.takePendingPick(), AppEntry.photo);
+      now = now.subtract(const Duration(minutes: 5));
+      plugin.handler!(AppEntry.photo.id);
+      expect(shortcuts.takePendingPick(), AppEntry.photo);
+    });
+  });
 }

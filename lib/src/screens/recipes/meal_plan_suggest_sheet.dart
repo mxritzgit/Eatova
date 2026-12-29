@@ -76,6 +76,7 @@ class _WeekSuggestSheetState extends State<_WeekSuggestSheet> {
   bool _anythingOpen = true;
   bool _saving = false;
   String? _error;
+  final _errorAnchor = GlobalKey();
 
   @override
   void didChangeDependencies() {
@@ -144,6 +145,7 @@ class _WeekSuggestSheetState extends State<_WeekSuggestSheet> {
         for (final meal in meals) meal.toPlannedMeal(),
       ]);
       if (!mounted) return;
+      if (ModalRoute.of(context)?.isActive != true) return;
       final l = context.l10n;
       showAppSnack(
         context,
@@ -155,7 +157,7 @@ class _WeekSuggestSheetState extends State<_WeekSuggestSheet> {
         icon: AppIcons.checkCircle,
         tone: result.added == 0 ? SnackTone.neutral : SnackTone.positive,
       );
-      Navigator.pop(context);
+      finishOwnRoute(context);
     } catch (error) {
       if (mounted) {
         final l = context.l10n;
@@ -164,6 +166,11 @@ class _WeekSuggestSheetState extends State<_WeekSuggestSheet> {
               ? l.mealPlanLimitReached(kMaxOpenPlannedMeals)
               : l.mealPlanSaveError,
         );
+        // Apply is pinned and may be tapped far above the last preview row.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final target = _errorAnchor.currentContext;
+          if (mounted && target != null) Scrollable.ensureVisible(target);
+        });
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -308,6 +315,7 @@ class _WeekSuggestSheetState extends State<_WeekSuggestSheet> {
             const SizedBox(height: 16),
             SignalNote(
               _error!,
+              key: _errorAnchor,
               tone: t.danger,
               icon: AppIcons.error,
               boxed: true,
@@ -325,9 +333,11 @@ class _WeekSuggestSheetState extends State<_WeekSuggestSheet> {
     final day = localDayKey(date);
     final plan = _plan;
     final existing = plan.existingOn(day);
+    final unknown = plan.withoutKcalOn(day);
     final kcal = [
       l.mealPlanDayKcal(plan.kcalOn(day), plan.dailyKcalGoal),
       if (existing > 0) l.mealPlanSuggestAlreadyPlanned(existing),
+      if (unknown > 0) l.mealPlanDayKcalUnknown(unknown),
     ].join('\u00A0· ');
     final meals = [
       for (final meal in plan.meals)

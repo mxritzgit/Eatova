@@ -73,9 +73,7 @@ class _RecipeNutritionBasisSheetState
       _committed = true;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        Navigator.of(context).pop(saved);
-      } else {
+      if (!mounted || !finishOwnRoute(context, saved)) {
         saved.handle.dispose();
       }
     });
@@ -97,6 +95,9 @@ class _RecipeNutritionBasisSheetState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
+              SheetHandle(
+                onDismiss: _saving ? null : () => Navigator.maybePop(context),
+              ),
               HeadingSemantics(
                 level: 1,
                 child: Text(

@@ -5,6 +5,11 @@ import 'meal_analysis_result.dart';
 import 'model_limits.dart';
 import 'persisted_labels.dart';
 
+/// An edit would make two saved foods indistinguishable.
+class FavoriteMealConflict implements Exception {
+  const FavoriteMealConflict();
+}
+
 class FavoriteMeal {
   const FavoriteMeal({
     required this.id,
@@ -69,9 +74,9 @@ class FavoriteMeal {
 
   static const String _barcodePrefix = 'barcode:';
 
-  /// The natural key of [result]: its barcode, else its name. A second,
-  /// different food of the same name is stored under [freshIdFor] instead,
-  /// so look entries up with [findFor], never by this key alone.
+  /// The natural key of [result]: its barcode, else its name. A second
+  /// food of the same name gets a [freshIdFor] and an edited favorite
+  /// keeps its original key. Always look entries up with [findFor].
   static String idFor(MealAnalysisResult result) {
     final barcode = result.barcode;
     if (barcode != null && barcode.isNotEmpty) {
@@ -111,6 +116,11 @@ class FavoriteMeal {
     final gap = _energyGap(a, b);
     return gap != null && gap <= 1;
   }
+
+  /// Whether [findFor] cannot distinguish the two foods. Similar energies
+  /// still have a closest match; equal ones tie even for an exact lookup.
+  static bool sameLookup(MealAnalysisResult a, MealAnalysisResult b) =>
+      sameFood(a, b) && (_code(a) != null || _energyGap(a, b) == 0);
 
   /// Gap between the energies of [a] and [b] in units of the allowed gap,
   /// or null when they are not of the same kind.

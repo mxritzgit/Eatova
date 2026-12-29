@@ -291,6 +291,8 @@ void main() {
     await _frames(tester);
     expect(find.text('Veralteter Bootstrap-Verlauf'), findsNothing);
     expect(find.byKey(const ValueKey('coach-empty')), findsOneWidget);
+    expect(find.text(deL10n.coachQuotaCounter(5, 5)), findsOneWidget,
+        reason: 'Nur der Verlauf war veraltet, die Quote gilt für alle Chats');
   });
 
   testWidgets('Geschlossenes Sessions-Sheet erhaelt kein Delete-setState', (

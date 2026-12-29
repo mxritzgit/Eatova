@@ -124,12 +124,16 @@ class _MealResultCardState extends State<MealResultCard> {
               _AnimatedKcal(from: _previousKcal, to: result.caloriesKcal),
               const SizedBox(height: 10),
               _PortionLine(result: result),
-              const SizedBox(height: 6),
-              Text(
-                result.kcalPer100Label,
-                key: const ValueKey('analyse-kcal-per-100'),
-                style: AppType.ui(12, color: t.ink2),
-              ),
+              if (!result.hasNoPortionWeight &&
+                  (result.effectiveKcalPer100G != null ||
+                      result.explicitZeroKcal)) ...[
+                const SizedBox(height: 6),
+                Text(
+                  result.kcalPer100Label,
+                  key: const ValueKey('analyse-kcal-per-100'),
+                  style: AppType.ui(12, color: t.ink2),
+                ),
+              ],
             ],
           ),
         ),
@@ -190,7 +194,7 @@ class _MealResultCardState extends State<MealResultCard> {
           const SizedBox(height: 18),
           MealResultActions(
             added: widget.addedToDailyTotal,
-            onAdjust: widget.onAdjustRequested,
+            onAdjust: result.hasNoPortionWeight ? null : widget.onAdjustRequested,
             onAdd: widget.onAddToDailyRequested,
           ),
         ],
@@ -369,7 +373,9 @@ class _PortionLine extends StatelessWidget {
     final t = context.t;
     final l10n = context.l10n;
     final String label;
-    if (result.hasItemizedBreakdown) {
+    if (result.hasNoPortionWeight) {
+      label = result.servingsLabel(l10n);
+    } else if (result.hasItemizedBreakdown) {
       label = result.isAdjusted
           ? l10n.foodPortionItemizedAdjusted(result.estimatedGrams)
           : l10n.foodPortionItemized(
@@ -575,7 +581,7 @@ class MealResultActions extends StatelessWidget {
     required this.onAdd,
   });
   final bool added;
-  final VoidCallback onAdjust;
+  final VoidCallback? onAdjust;
   final VoidCallback onAdd;
 
   @override
@@ -585,16 +591,17 @@ class MealResultActions extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        SoftPillButton(
-          key: const ValueKey('analyse-adjust-button'),
-          onTap: onAdjust,
-          icon: AppIcons.tune,
-          label: l10n.foodAdjustPortionButton,
-          // Directly above the primary action: as tall as it.
-          size: SoftPillSize.regular,
-          expand: true,
-        ),
-        const SizedBox(height: 10),
+        if (onAdjust != null) ...[
+          SoftPillButton(
+            key: const ValueKey('analyse-adjust-button'),
+            onTap: onAdjust,
+            icon: AppIcons.tune,
+            label: l10n.foodAdjustPortionButton,
+            size: SoftPillSize.regular,
+            expand: true,
+          ),
+          const SizedBox(height: 10),
+        ],
         PrimaryActionButton(
           key: const ValueKey('analyse-add-daily-button'),
           onTap: added ? null : onAdd,

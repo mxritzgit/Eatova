@@ -234,12 +234,18 @@ void main() {
     });
 
     test('zwischen Manifest und Abruf gelöschte Zeile fehlt einfach', () async {
-      server.afterManifest = () => server.rows['A']!.remove(_id(40));
-      final known = [for (var n = 1; n <= 39; n++) _entry(n)];
+      server.afterManifest = () {
+        server.rows['A']!
+          ..remove(_id(40))
+          ..remove(_id(39));
+      };
+      final known = [
+        for (var n = 1; n <= 38; n++) _entry(n),
+        _entry(39, minutes: 999),
+      ];
       final history = await sync.load(known: known);
-      expect(server.fullRowReads.single.ids, [_id(40)]);
-      expect(history.map((e) => e.id), isNot(contains(_id(40))));
-      expect(history, hasLength(39));
+      expect(server.fullRowReads.single.ids, [_id(40), _id(39)]);
+      expect(history.map((e) => e.id), [for (var n = 38; n >= 1; n--) _id(n)]);
     });
 
     test('ohne Cache bleibt es der volle, gepagte Load', () async {

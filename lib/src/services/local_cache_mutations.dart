@@ -7,7 +7,11 @@ class LocalMutationReceipt {
     this.operations,
     this.snapshot, {
     this.unreadableKeys = const {},
+    this.previousOperations = const [],
   });
+  /// Queue seen by the successful transaction before its own changes.
+  /// Distinguishes worker acknowledgments from local coalescing.
+  final List<SyncOp> previousOperations;
   final List<SyncOp> operations;
   final KeyValueSnapshot snapshot;
   final Set<String> unreadableKeys;
@@ -135,15 +139,30 @@ extension LocalCacheMutations on LocalCache {
   /// Strict, consistent snapshot. Corruption is not interpreted as emptiness.
   Future<LocalMutationReceipt> readMutationSnapshot({
     bool allowPartial = false,
+  }) => _readMutationSnapshot(_mutationKeys, allowPartial: allowPartial);
+
+  /// A worker's receipts and the resulting queue must be observed together.
+  /// A diary update does not require opening the entire training history.
+  Future<LocalMutationReceipt> readBackgroundSyncSnapshot(
+    List<SyncOp> changed,
+  ) => _readMutationSnapshot({
+    _outboxKey,
+    _pendingStatsKey,
+    for (final op in changed) ..._keysForOperation(op),
+  }, allowPartial: false);
+
+  Future<LocalMutationReceipt> _readMutationSnapshot(
+    Set<String> keys, {
+    required bool allowPartial,
   }) async {
     final store = atomicStore;
     if (_closed || store == null) throw StateError('Local storage unavailable');
     final snapshot = await _readSnapshot(
       store,
-      _mutationKeys,
-      tolerateUnreadable: allowPartial ? _mutationKeys : const {},
+      keys,
+      tolerateUnreadable: allowPartial ? keys : const {},
     );
-    final unreadable = _mutationKeys.difference(snapshot.values.keys.toSet());
+    final unreadable = keys.difference(snapshot.values.keys.toSet());
     List<SyncOp> operations = const [];
     if (!unreadable.contains(_outboxKey)) {
       try {
@@ -1109,6 +1128,7 @@ extension LocalCacheMutations on LocalCache {
               {...snapshot.values, ...changes},
               {...snapshot.versions, ...receipt.versions},
             ),
+            previousOperations: initialQueue,
           );
         } on KeyValueConflict {
           if (!retryConflicts || attempt == 11) rethrow;

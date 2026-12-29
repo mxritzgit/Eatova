@@ -151,19 +151,21 @@ class _AbbruchGuardState extends State<_AbbruchGuard> {
     _dialogOffen = false;
     if (!mounted || !abbrechen) return;
     // No result: an aborted change is not a successful one.
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   @override
   Widget build(BuildContext context) {
+    // The first mail can already be on its way before the response arrives.
+    final guarded = widget.verbraucht || widget.busy;
     return PopScope<bool>(
-      canPop: !widget.verbraucht,
+      canPop: !guarded,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         unawaited(_frage());
       },
       child: SheetDismissGuard(
-        active: widget.verbraucht,
+        active: guarded,
         onDismissAttempt: _frage,
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -311,6 +313,8 @@ class _PasswordChangeSheetState extends State<_PasswordChangeSheet> {
         : null;
     final neuFehler = neu.length < kAccountMinPasswordLength
         ? kAccountPasswordTooShort(l10n)
+        : neu == aktuell
+        ? l10n.settingsAccountPasswordSameAsOld
         : null;
     final wiederholungFehler = neuFehler == null && wiederholung != neu
         ? kAccountPasswordMismatch(l10n)
@@ -364,7 +368,7 @@ class _PasswordChangeSheetState extends State<_PasswordChangeSheet> {
       return;
     }
     if (!mounted) return;
-    Navigator.of(context).pop(true);
+    finishOwnRoute(context, true);
   }
 
   @override
@@ -594,7 +598,7 @@ class _EmailChangeSheetState extends State<_EmailChangeSheet> {
         });
         return;
       }
-      if (!mounted) return;
+      if (!mounted || !(ModalRoute.of(context)?.isActive ?? false)) return;
       setState(() => _altBestaetigt = true);
     }
 
@@ -617,7 +621,7 @@ class _EmailChangeSheetState extends State<_EmailChangeSheet> {
     }
 
     if (!mounted) return;
-    Navigator.of(context).pop(true);
+    finishOwnRoute(context, true);
   }
 
   @override

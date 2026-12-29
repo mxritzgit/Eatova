@@ -572,6 +572,7 @@ void main() {
         expect(store.nextMealPick(localeName: 'en')!.kcal, isNull);
 
         expect(_key('recipe-hero-add'), findsNothing);
+        expect(_key('recipe-hero-protein'), findsNothing);
         expect(_key('recipe-hero-fits'), findsNothing);
         expect(
           find.descendant(
@@ -602,11 +603,16 @@ void main() {
             recipe: _catalog('hahnchen_caesar_salat'),
             day: _now,
             slot: MealSlot.dinner,
+            servings: 2,
           ),
         );
         await tester.pumpAndSettle();
         await _tapVisible(tester, _key('recipe-hero-view'));
         expect(_key('recipe-detail-hahnchen_caesar_salat'), findsOneWidget);
+        final detail = tester.widget<RecipeDetailScreen>(
+          find.byType(RecipeDetailScreen),
+        );
+        expect(detail.servings, 2);
         expect(_key('recipe-add-button'), findsNothing);
         expect(_key('recipe-add-card'), findsNothing);
       });

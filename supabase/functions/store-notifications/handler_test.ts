@@ -543,6 +543,15 @@ function rtdn(extra: Record<string, unknown>, overrides: Record<string, unknown>
 const subscriptionEvent = (notificationType: number) =>
   rtdn({ subscriptionNotification: { version: '1.0', notificationType, purchaseToken: PURCHASE_TOKEN } });
 
+const voidedSubscription = rtdn({
+  voidedPurchaseNotification: {
+    purchaseToken: PURCHASE_TOKEN,
+    orderId: 'GPA.3375-4417-2275-01234',
+    productType: 1,
+    refundType: 1,
+  },
+});
+
 async function oidcToken(claims: Record<string, unknown> = {}, key?: CryptoKey): Promise<string> {
   const { signer } = await rsa();
   return await signRs256Jwt({ alg: 'RS256', kid: 'kid-1', typ: 'JWT' }, {
@@ -639,16 +648,15 @@ Deno.test('store-notifications: a Google notification stores the state Play repo
     },
     {
       was: 'Erstattung (voided)',
-      event: rtdn({
-        voidedPurchaseNotification: {
-          purchaseToken: PURCHASE_TOKEN,
-          orderId: 'GPA.3375-4417-2275-01234',
-          productType: 1,
-          refundType: 1,
-        },
-      }),
+      event: voidedSubscription,
       purchase: playPurchase({ subscriptionState: 'SUBSCRIPTION_STATE_EXPIRED' }, { autoRenewingPlan: {} }),
       record: { p_status: 'revoked', p_auto_renewing: false },
+    },
+    {
+      was: 'Ohne bestaetigte Bestellnummer gilt der Status von Play',
+      event: voidedSubscription,
+      purchase: playPurchase({}, { latestSuccessfulOrderId: undefined }),
+      record: {},
     },
   ];
   for (const row of cases) {
@@ -706,6 +714,15 @@ Deno.test('store-notifications: Google owners, duplicates, tests and purchases P
       state: googleBound(),
       outcome: 'ignored',
       play: false,
+    },
+    {
+      was: 'Die Erstattung einer frueheren Laufzeit widerruft nicht die Verlaengerung',
+      event: voidedSubscription,
+      state: googleBound(() =>
+        Response.json(playPurchase({}, { latestSuccessfulOrderId: 'GPA.3375-4417-2275-01234..0' }))
+      ),
+      outcome: 'ignored',
+      play: true,
     },
     {
       was: 'Play kennt den Kauf nicht',

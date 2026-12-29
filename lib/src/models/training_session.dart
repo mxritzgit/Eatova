@@ -118,6 +118,9 @@ final class TrainingSessionSnapshot {
     this.pendingCompletionAt,
     this.pendingCompletionNote,
     this.recoveryNote,
+    List<int>? restDurations,
+    List<int>? timerDurations,
+    this.heldMilliseconds = 0,
     DateTime? phaseEndsAt,
     required this.workoutIndex,
     required this.exerciseIndex,
@@ -127,6 +130,12 @@ final class TrainingSessionSnapshot {
     List<TrainingSetReference> completedSets = const [],
     List<TrainingSetReference> skippedSets = const [],
   }) : plan = _frozen(plan),
+       restDurations = restDurations == null
+           ? null
+           : List.unmodifiable(restDurations),
+       timerDurations = timerDurations == null
+           ? null
+           : List.unmodifiable(timerDurations),
        sessionId = sessionId ?? uuidV4(),
        startedAt = (startedAt ?? clock.now()).toUtc(),
        phaseEndsAt = phaseEndsAt?.toUtc(),
@@ -171,9 +180,17 @@ final class TrainingSessionSnapshot {
     TrainingJson.integer(workoutIndex, 0, plan.workouts.length - 1);
     TrainingJson.integer(exerciseIndex, 0, workout.exercises.length - 1);
     TrainingJson.integer(setIndex, 0, exercise.sets - 1);
+    if (pendingCompletionAt != null && hasLocalTiming) {
+      throw const FormatException('Local timing on completed session');
+    }
+    TrainingJson.integer(heldMilliseconds, 0, _maxHold);
+    if (restDurations != null) _validateDurations(restDurations, rest: true);
+    if (timerDurations != null) _validateDurations(timerDurations, rest: false);
+    final targetSeconds =
+        timerDurations?[exerciseIndex] ?? exercise.durationSeconds ?? 0;
     final maximum = switch (phase) {
-      TrainingSessionPhase.exercise => (exercise.durationSeconds ?? 0) * 1000,
-      TrainingSessionPhase.rest => exercise.restSeconds * 1000,
+      TrainingSessionPhase.exercise => targetSeconds * 1000,
+      TrainingSessionPhase.rest => restSeconds * 1000,
       TrainingSessionPhase.review => 0,
     };
     TrainingJson.integer(remainingMilliseconds, 0, maximum);
@@ -224,7 +241,7 @@ final class TrainingSessionSnapshot {
     if (phase == TrainingSessionPhase.rest &&
         ((exerciseIndex == workout.exercises.length - 1 &&
                 setIndex == exercise.sets - 1) ||
-            exercise.restSeconds == 0 ||
+            restSeconds == 0 ||
             !completedSets.contains(current))) {
       throw const FormatException('Invalid training session rest');
     }
@@ -238,13 +255,41 @@ final class TrainingSessionSnapshot {
 
   /// The frozen plan copy drops the weekly target: no workout needs it, and
   /// history rows are immutable while builds before 2026-11 reject the key.
-  static TrainingPlan _frozen(TrainingPlan plan) =>
-      plan.sessionsPerWeek == null
+  static TrainingPlan _frozen(TrainingPlan plan) => plan.sessionsPerWeek == null
       ? plan
       : plan.copyWith(proposal: plan.proposal.withSessionsPerWeek(null));
 
   /// Local-only receipt recovery; excluded from the immutable server snapshot.
   final String? recoveryNote;
+
+  /// Local workout adjustments, never part of the plan or completed history.
+  final List<int>? restDurations;
+  int get restSeconds => restDurations?[exerciseIndex] ?? exercise.restSeconds;
+  final List<int>? timerDurations;
+  final int heldMilliseconds;
+  bool get hasLocalTiming =>
+      restDurations != null || timerDurations != null || heldMilliseconds != 0;
+
+  static const _maxHold = 220 * 366 * Duration.millisecondsPerDay;
+
+  void _validateDurations(List<int> values, {required bool rest}) {
+    if (values.length != workout.exercises.length) {
+      throw const FormatException('Invalid workout timing');
+    }
+    for (final (i, seconds) in values.indexed) {
+      if (rest) {
+        TrainingJson.integer(seconds, 0, TrainingLimits.restSecondsMax);
+      } else if (workout.exercises[i].isTimed) {
+        TrainingJson.integer(
+          seconds,
+          TrainingLimits.durationSecondsMin,
+          TrainingLimits.durationSecondsMax,
+        );
+      } else if (seconds != 0) {
+        throw const FormatException('Unexpected exercise timer');
+      }
+    }
+  }
 
   /// Local-only UTC deadline of a running rest or timed interval; presence
   /// means running. Never in review, with a pending completion or in history.
@@ -315,6 +360,10 @@ final class TrainingSessionSnapshot {
       if (json.containsKey('recovery_note')) 'recovery_note',
       if (pending) ...['pending_completion_at', 'pending_completion_note'],
       if (version == 2 && json.containsKey('phase_ends_at')) 'phase_ends_at',
+      if (version == 2 && json.containsKey('rest_durations')) 'rest_durations',
+      if (version == 2 && json.containsKey('timer_durations'))
+        'timer_durations',
+      if (version == 2 && json.containsKey('held_ms')) 'held_ms',
       if (version == 2) ...[
         'session_id',
         'started_at',
@@ -389,7 +438,24 @@ final class TrainingSessionSnapshot {
     if (rawActuals is! List || rawActuals.length > 200) {
       throw const FormatException('Invalid training actuals');
     }
+    List<int>? durations(String key) {
+      if (!json.containsKey(key)) return null;
+      final values = json[key];
+      if (values is! List || values.length > TrainingLimits.exercisesMax) {
+        throw const FormatException('Invalid session durations');
+      }
+      return [
+        for (final value in values)
+          TrainingJson.integer(value, 0, TrainingLimits.durationSecondsMax),
+      ];
+    }
+
     return TrainingSessionSnapshot(
+      restDurations: durations('rest_durations'),
+      timerDurations: durations('timer_durations'),
+      heldMilliseconds: json.containsKey('held_ms')
+          ? TrainingJson.integer(json['held_ms'], 1, _maxHold)
+          : 0,
       recoveryNote: json.containsKey('recovery_note')
           ? TrainingJson.text(
               json['recovery_note'],
@@ -468,6 +534,9 @@ final class TrainingSessionSnapshot {
     'set_index': setIndex,
     'phase': phase.name,
     'remaining_milliseconds': remainingMilliseconds,
+    if (restDurations != null) 'rest_durations': restDurations,
+    if (timerDurations != null) 'timer_durations': timerDurations,
+    if (heldMilliseconds > 0) 'held_ms': heldMilliseconds,
     if (phaseEndsAt != null) 'phase_ends_at': phaseEndsAt!.toIso8601String(),
     'completed_sets': completedSets.map((entry) => entry.toJson()).toList(),
     'skipped_sets': skippedSets.map((entry) => entry.toJson()).toList(),

@@ -336,6 +336,26 @@ void main() {
         reason: 'nichts mehr in der Luft — ein Cancel waere ein Fehlsignal');
   });
 
+  testWidgets('unbrauchbare Bilddaten bieten nur den manuellen Eintrag an',
+      (tester) async {
+    for (final error in const [
+      MealImageTooLarge(),
+      MealAnalysisServerError(statusCode: 400, code: 'missing_image'),
+      MealAnalysisServerError(statusCode: 400, code: 'invalid_image_base64'),
+      MealAnalysisServerError(statusCode: 400, code: 'image_too_small'),
+    ]) {
+      final first = Completer<MealAnalysisResult>();
+      await _pumpHost(tester, _host(first.future, retry: () async => _ergebnis));
+      await _flush(tester);
+      first.completeError(error);
+      await _flush(tester);
+
+      expect(find.byKey(const ValueKey('analyse-retry')), findsNothing);
+      expect(find.byKey(const ValueKey('analyse-manual-entry')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('ein synchron werfendes retry landet in der Fehlerkarte',
       (tester) async {
     final first = Completer<MealAnalysisResult>();
@@ -344,9 +364,9 @@ void main() {
       retry: () => throw const MealAnalysisReauthRequired(),
     ));
     await _flush(tester);
-    first.completeError(const MealImageTooLarge());
+    first.completeError(TimeoutException('timeout'));
     await _flush(tester);
-    expect(find.text(_de.foodImageTooLargeError), findsOneWidget);
+    expect(find.text(_de.foodAnalysisTimeoutMessage), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('analyse-retry')));
     await _flush(tester);

@@ -278,7 +278,11 @@ class _TrendsScreenState extends State<TrendsScreen> {
         ? const <Widget>[]
         : <Widget>[
             const SizedBox(height: 14),
-            _StepsCard(report: report, hasStepSource: data.hasStepSource),
+            _StepsCard(
+              report: report,
+              hasStepSource: data.hasStepSource,
+              hasLiveSteps: data.stepsToday != null,
+            ),
             const SizedBox(height: 14),
             _WeightCard(report: report),
             if (widget.onAskCoachAboutWeight case final ask?
@@ -303,14 +307,17 @@ class _TrendsScreenState extends State<TrendsScreen> {
             const SizedBox(height: 14),
             _TrainingCard(report: report),
           ];
-    if (_error != null && (!offline || totals.isEmpty)) {
+    // Both the server and the offline cache may hold meals older than the
+    // selected range. Only days in this window belong to the page.
+    final trackedDays = trackedDaysOf(report.window);
+    if (_error != null && (!offline || trackedDays == 0)) {
       return [_ErrorCard(onRetry: _load), ...localSections];
     }
-    if (totals.isEmpty &&
-        (local == null ||
-            (report.stepDays == 0 &&
-                report.weight == null &&
-                report.workouts == 0))) {
+    if (trackedDays == 0 &&
+        report.stepDays == 0 &&
+        data.stepsToday == null &&
+        report.weight == null &&
+        report.workouts == 0) {
       return const [_EmptyCard()];
     }
 
@@ -330,19 +337,27 @@ class _TrendsScreenState extends State<TrendsScreen> {
         _OfflineNote(onRetry: _load),
         const SizedBox(height: 14),
       ],
-      _ChartCard(
-        // From 90 days on one bar is a week ([TrendRange.weekly]).
-        values: [for (final bar in report.kcalBars) bar.value],
-        partial: [for (final bar in report.kcalBars) bar.partial],
-        rangeDays: _rangeDays,
-        kcalGoal: widget.kcalGoal,
-        goalPerDay: [for (final bar in report.kcalBars) bar.goal],
-        avgKcal: avgKcal,
-        // Counts logged days so the a11y announcement matches the chart.
-        trackedDays: trackedDaysOf(report.window),
-        firstDay: report.firstDay,
-        weekly: range.weekly,
-      ),
+      // Weekly bars omit today and partial days. An empty plot would tell
+      // someone who logged only those days that they have no entries.
+      if (range.weekly && trackedDays > 0 && avgKcal == null)
+        _SectionCard(
+          key: const ValueKey('trends-weekly-pending'),
+          title: l10n.trendsChartTitleWeekly,
+          value: '–',
+          sub: noMetricDay,
+        )
+      else
+        _ChartCard(
+          values: [for (final bar in report.kcalBars) bar.value],
+          partial: [for (final bar in report.kcalBars) bar.partial],
+          rangeDays: _rangeDays,
+          kcalGoal: widget.kcalGoal,
+          goalPerDay: [for (final bar in report.kcalBars) bar.goal],
+          avgKcal: avgKcal,
+          trackedDays: trackedDays,
+          firstDay: report.firstDay,
+          weekly: range.weekly,
+        ),
       const SizedBox(height: 14),
       _StatPair(
         first: _StatCard(
@@ -469,8 +484,10 @@ class _RangeSelector extends StatelessWidget {
     // screen reader its descriptive name.
     Widget semantics(int days, Widget child) => Semantics(
       key: ValueKey('trends-range-$days'),
+      container: true,
       button: true,
       selected: days == selected,
+      onTap: () => onSelected(days),
       label: days == TrendRange.halfYear.days
           ? l10n.trendsRangeMonthsSemantics(months)
           : l10n.trendsRangeSemanticsLabel(days),
@@ -738,7 +755,7 @@ class _ChartCardState extends State<_ChartCard> {
             const SizedBox(height: 6),
             Padding(
               // Same lateral anchors as the painter's canvas.
-              padding: const EdgeInsets.only(left: 40, right: 8),
+              padding: EdgeInsets.only(left: labels.leftInset, right: 8),
               child: _CaptionRow(
                 // Locale-aware day.month (F7-09): `de` "1.8.", `en` "8/1".
                 start: trendDayMonthFormat(
@@ -938,19 +955,15 @@ class _MacroAveragesCard extends StatelessWidget {
         children: [
           Text(l10n.trendsMacroAvgTitle, style: AppType.eyebrow(t.ink2)),
           const SizedBox(height: 10),
-          // Thirds at large text cut the values to "12…"; one per line then.
-          if (_largeText(context))
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final (i, cell) in cells.indexed) ...[
-                  if (i > 0) const SizedBox(height: 10),
-                  cell,
-                ],
-              ],
-            )
-          else
-            Row(children: [for (final cell in cells) Expanded(child: cell)]),
+          // A long label or a lower bound can outgrow its third even at
+          // normal text size. Let the actual cells decide when to stack.
+          OverflowBar(
+            alignment: MainAxisAlignment.spaceBetween,
+            spacing: 12,
+            overflowSpacing: 10,
+            overflowAlignment: OverflowBarAlignment.start,
+            children: cells,
+          ),
           if (proteinGoalDays case final days?) ...[
             const SizedBox(height: 10),
             Text(
@@ -996,21 +1009,16 @@ class _MacroAvg extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 8),
-        // At 200% font the longest macro label would blow out its third.
         Flexible(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: AppType.ui(11, weight: FontWeight.w500, color: t.ink2),
               ),
               Text(
                 value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: AppType.display(
                   14,
                   weight: FontWeight.w700,
@@ -1085,10 +1093,15 @@ class _Fact extends StatelessWidget {
 /// line, the best day and the days at goal. Without a health source it says
 /// where steps come from instead of showing an empty chart.
 class _StepsCard extends StatelessWidget {
-  const _StepsCard({required this.report, required this.hasStepSource});
+  const _StepsCard({
+    required this.report,
+    required this.hasStepSource,
+    required this.hasLiveSteps,
+  });
 
   final TrendReport report;
   final bool hasStepSource;
+  final bool hasLiveSteps;
 
   @override
   Widget build(BuildContext context) {
@@ -1101,7 +1114,11 @@ class _StepsCard extends StatelessWidget {
         key: const ValueKey('trends-steps'),
         title: l10n.trendsStepsTitle,
         value: '–',
-        sub: hasStepSource ? l10n.trendsStepsEmpty : l10n.trendsStepsNoSource,
+        sub: hasLiveSteps
+            ? l10n.trendsNoCompletedDay
+            : hasStepSource
+            ? l10n.trendsStepsEmpty
+            : l10n.trendsStepsNoSource,
       );
     }
     final goal = report.stepBars.isEmpty ? 0 : report.stepBars.last.goal;
@@ -1172,9 +1189,13 @@ class _StepsChartState extends State<_StepsChart> {
         SizedBox(
           height: 150,
           child: Semantics(
+            container: true,
             label: l10n.trendsStepsChartSemanticsLabel,
+            // Without a completed day the chart can only show today.
             value: avg == null
-                ? l10n.trendsChartSemanticsEmpty
+                ? '${l10n.todayDateToday}, '
+                      '${formatThousands(values.last!, l10n.localeName)} '
+                      '${l10n.todayStepsNoGoal}'
                 : l10n.trendsStepsChartSemanticsValue(
                     avg.round(),
                     report.stepDays,
@@ -1210,7 +1231,7 @@ class _StepsChartState extends State<_StepsChart> {
         if (report.range.days > 7) ...[
           const SizedBox(height: 6),
           Padding(
-            padding: const EdgeInsets.only(left: 40, right: 8),
+            padding: EdgeInsets.only(left: labels.leftInset, right: 8),
             child: _CaptionRow(
               start: trendDayMonthFormat(
                 l10n.localeName,
@@ -1642,7 +1663,12 @@ class _TrendBarPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final showWeekdays = labels.weekdayLabels.isNotEmpty;
-    final padding = EdgeInsets.fromLTRB(40, 14, 8, showWeekdays ? 20 : 6);
+    final padding = EdgeInsets.fromLTRB(
+      labels.leftInset,
+      14,
+      8,
+      showWeekdays ? 20 : 6,
+    );
     final inner = Rect.fromLTWH(
       padding.left,
       padding.top,
@@ -1873,6 +1899,12 @@ class TrendChartLabels {
   /// The four tick labels, bottom (0) to top ([niceMax]).
   final List<TextPainter> gridLabels;
 
+  /// Leave the same gap to the plot even for five-digit step counts.
+  late final double leftInset = gridLabels.fold<double>(
+    40,
+    (width, label) => math.max(width, label.width + 6),
+  );
+
   /// Weekday abbreviation per slot — only in the 7-day view, else empty.
   final List<TextPainter> weekdayLabels;
 
@@ -1920,7 +1952,7 @@ class TrendChartLabels {
 
     final locale = l10n.localeName;
     final style = AppType.display(
-      9,
+      AppType.minSize,
       weight: FontWeight.w500,
       color: axisTextColor,
     );

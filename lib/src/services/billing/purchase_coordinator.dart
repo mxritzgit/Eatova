@@ -50,14 +50,19 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
   /// another epoch reports to nobody.
   int _epoch = 0;
 
+  /// Different proofs can verify concurrently. Their plan snapshots must
+  /// not move backwards when the earlier request answers last.
+  int _verificationSequence = 0;
+  int _lastVerified = 0;
+
   /// Purchases with a proof that are not finished yet: held without an
   /// account, deferred after `unavailable` or `pending`, or being verified.
   final Map<PurchaseProof, _Tracked> _tracked = <PurchaseProof, _Tracked>{};
 
-  /// Google purchases this device holds that the server verified as active,
-  /// by account: the old purchase of a plan change.
-  final Map<PurchaseProof, ({String userId, StorePurchase purchase})>
-  _activeGoogle = {};
+  /// Both Google base plans share a product id. Keep one replacement
+  /// candidate per product in the bound session.
+  final Map<String, ({int sequence, StorePurchase? purchase})> _activeGoogle =
+      {};
 
   /// The store's sheet is open for the bound account; silent results wait so
   /// they cannot end the purchase in the account's eyes.
@@ -94,10 +99,12 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
           current.period != null &&
           current.period != offer.period;
       if (change) {
-        replacing = _activePurchase(current.productId);
+        replacing = _activeGoogle[current.productId]?.purchase;
         if (replacing == null) {
+          final epoch = _epoch;
           await restore(silent: true);
-          replacing = _activePurchase(current.productId);
+          if (_disposed || epoch != _epoch) return;
+          replacing = _activeGoogle[current.productId]?.purchase;
         }
         // Not on this device (another Google account): no second one.
         if (replacing == null) {
@@ -118,29 +125,33 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
     }
   }
 
-  StorePurchase? _activePurchase(String productId) {
-    final userId = _account?.userId;
-    for (final entry in _activeGoogle.values) {
-      if (entry.userId == userId && entry.purchase.productId == productId) {
-        return entry.purchase;
+  void _rememberGoogle(StorePurchase purchase, int sequence, bool active) {
+    final id = purchase.productId;
+    final current = _activeGoogle[id];
+    if (active) {
+      if (current == null || sequence > current.sequence) {
+        _activeGoogle[id] = (sequence: sequence, purchase: purchase);
       }
+    } else if (current != null && current.purchase?.proof == purchase.proof) {
+      // Forget only this proof. Retain the order so a delayed result for a
+      // previous plan cannot bring it back after the new one expired.
+      _activeGoogle[id] = (sequence: current.sequence, purchase: null);
     }
-    return null;
   }
 
   @override
   Future<void> restore({bool silent = false}) {
     // One restore at a time, so the store's answer belongs to one run.
-    final next = _restoreChain.then((_) => _restore(silent));
+    final epoch = _epoch;
+    final next = _restoreChain.then((_) => _restore(silent, epoch));
     _restoreChain = next.catchError((Object e) => _log('restore', e));
     return next;
   }
 
-  Future<void> _restore(bool silent) async {
-    if (_disposed) return;
+  Future<void> _restore(bool silent, int epoch) async {
+    if (_disposed || epoch != _epoch) return;
     final account = _account;
-    final epoch = _epoch;
-    final run = _RestoreRun(silent: silent);
+    final run = _RestoreRun(requestedBy: silent ? null : epoch);
     _restoreRun = run;
     var failed = false;
     try {
@@ -186,6 +197,7 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
     if (_disposed || identical(_account, account)) return;
     _account = account;
     _epoch++;
+    _activeGoogle.clear();
     _buyOpen = false;
     _withheld.clear();
     if (observeLifecycle && !_observing) {
@@ -204,6 +216,7 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
     if (!identical(_account, account)) return;
     _account = null;
     _epoch++;
+    _activeGoogle.clear();
     _buyOpen = false;
     _withheld.clear();
   }
@@ -244,9 +257,10 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
           final tracked = _tracked.putIfAbsent(proof, () => _Tracked(proof));
           tracked.purchase = purchase;
           // Restored purchases speak only through a user restore.
-          if (purchase.status == StorePurchaseStatus.purchased ||
-              (claim != null && !claim.silent)) {
-            tracked.full = true;
+          if (purchase.status == StorePurchaseStatus.purchased) {
+            tracked.purchased = true;
+          } else if (claim?.requestedBy case final epoch?) {
+            tracked.restoreEpoch = epoch;
           }
           final verifying = _verify(tracked);
           if (claim != null) {
@@ -281,6 +295,8 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
     PurchaseAccount account,
     int epoch,
   ) async {
+    final sequence = ++_verificationSequence;
+    final firstAttempt = tracked.firstAttempt ??= sequence;
     VerifyResult result;
     try {
       result = await account.log.verify(tracked.proof);
@@ -293,48 +309,40 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
     if (epoch != _epoch) {
       // The account changed while the server answered: the answer reaches
       // nobody, and the purchase is verified again for whoever is bound now.
-      unawaited(_verify(tracked));
+      await _verify(tracked);
       return;
     }
     final purchase = tracked.purchase!;
+    final full = tracked.purchased || tracked.restoreEpoch == epoch;
     switch (result.outcome) {
       case VerifyOutcome.active || VerifyOutcome.inactive:
         final active = result.outcome == VerifyOutcome.active;
+        // A superseded proof still completes. Let the controller fetch a
+        // fresh plan instead of using its potentially stale snapshot.
+        final superseded = sequence < _lastVerified;
+        if (!superseded) _lastVerified = sequence;
         _tracked.remove(tracked.proof);
-        if (active && purchase.platform == StorePlatform.google) {
-          _activeGoogle[tracked.proof] = (
-            userId: account.userId,
-            purchase: purchase,
-          );
+        if (purchase.platform == StorePlatform.google) {
+          _rememberGoogle(purchase, firstAttempt, active);
         }
         _deliver(
           account,
           epoch,
           PurchaseVerified(
             active: active,
-            plan: result.plan,
-            silent: !tracked.full,
+            plan: superseded ? null : result.plan,
+            silent: !full,
           ),
-          full: tracked.full,
+          full: full,
         );
         await _complete(purchase);
       case VerifyOutcome.ownedByOther:
         _tracked.remove(tracked.proof);
-        _deliver(
-          account,
-          epoch,
-          const PurchaseOwnedByOther(),
-          full: tracked.full,
-        );
+        _deliver(account, epoch, const PurchaseOwnedByOther(), full: full);
         // Valid in the store, only bound to another account.
         await _complete(purchase);
       case VerifyOutcome.pending:
-        _deliver(
-          account,
-          epoch,
-          PurchasePending(silent: !tracked.full),
-          full: tracked.full,
-        );
+        _deliver(account, epoch, PurchasePending(silent: !full), full: full);
       case VerifyOutcome.invalid:
         // The same proof cannot pass later; the store redelivers it.
         _tracked.remove(tracked.proof);
@@ -342,16 +350,11 @@ class PurchaseCoordinator with WidgetsBindingObserver implements PurchaseFlow {
           account,
           epoch,
           PurchaseInvalid(reason: result.invalidReason),
-          full: tracked.full,
+          full: full,
         );
       case VerifyOutcome.unavailable || VerifyOutcome.unauthorized:
         // Kept open in the store; retried on the next bind or resume.
-        _deliver(
-          account,
-          epoch,
-          const PurchaseVerifyDeferred(),
-          full: tracked.full,
-        );
+        _deliver(account, epoch, const PurchaseVerifyDeferred(), full: full);
     }
   }
 
@@ -441,16 +444,21 @@ class _Tracked {
   /// The latest delivery of it; its handle is the one completed.
   StorePurchase? purchase;
 
-  /// Every result is reported; otherwise only verified and pending.
-  bool full = false;
+  /// Purchases report all outcomes. User restores may only do that for the
+  /// session that asked, even if a proof must be rechecked after a switch.
+  bool purchased = false;
+  int? restoreEpoch;
+
+  /// A retry on resume does not turn an old proof into a newer purchase.
+  int? firstAttempt;
 
   Future<void>? running;
 }
 
 class _RestoreRun {
-  _RestoreRun({required this.silent});
+  _RestoreRun({required this.requestedBy});
 
-  final bool silent;
+  final int? requestedBy;
   final Completer<void> answered = Completer<void>();
   final List<Future<void>> verifications = <Future<void>>[];
   bool found = false;

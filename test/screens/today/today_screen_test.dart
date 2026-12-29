@@ -6,9 +6,11 @@
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:eatova/src/l10n/l10n.dart' show deL10n;
 import 'package:eatova/src/models/coach_training_proposal.dart';
 import 'package:eatova/src/models/fitness_recipe.dart';
 import 'package:eatova/src/models/logged_meal.dart';
@@ -71,21 +73,23 @@ const FitnessRecipe _recipe = FitnessRecipe(
 
 RecipePick _pick({
   int? kcal = 610,
+  int? protein = 58,
   int remaining = 902,
+  MealSlot slot = MealSlot.dinner,
   RecipePickSource source = RecipePickSource.suggested,
   PlannedMeal? planned,
 }) => RecipePick(
   recipe: _recipe,
-  slot: MealSlot.dinner,
+  slot: slot,
   source: source,
   servings: 1,
   kcal: kcal,
-  proteinG: kcal == null ? null : 58,
+  proteinG: kcal == null ? null : protein,
   remainingKcalBefore: remaining,
   plannedMeal: planned,
 );
 
-/// Five exercises of 4 x 10 with 160 s rest: the app's estimate is 50 min.
+/// 20 sets of 10 × 3 s and 19 rests of 160 s give 60 min 40 s.
 TrainingNextWorkout _workout({bool completedToday = false}) =>
     TrainingNextWorkout(
       plan: TrainingPlan(
@@ -1186,13 +1190,19 @@ void main() {
       }
     });
 
-    testWidgets('unbekannte kcal behaupten keine Zahlen', (tester) async {
+    testWidgets('unbekannte Nährwerte erscheinen nicht als Null', (tester) async {
       await withClock(Clock.fixed(_jetzt), () async {
         await _pump(tester, _today(pick: _pick(kcal: null)));
+        await _scrollTo(tester, find.byKey(const ValueKey('today-pick')));
+        expect(find.textContaining('g Protein'), findsNothing);
+        expect(find.byKey(const ValueKey('today-pick-leaves')), findsNothing);
+
+        await _pump(tester, _today(pick: _pick(protein: null)));
+        await _scrollTo(tester, find.byKey(const ValueKey('today-pick')));
+        expect(_in('today-pick', '610 kcal'), findsOneWidget);
+        expect(find.textContaining('g Protein'), findsNothing);
+        expect(find.byKey(const ValueKey('today-pick-leaves')), findsOneWidget);
       });
-      await _scrollTo(tester, find.byKey(const ValueKey('today-pick')));
-      expect(find.textContaining('g Protein'), findsNothing);
-      expect(find.byKey(const ValueKey('today-pick-leaves')), findsNothing);
     });
   });
 
@@ -1210,7 +1220,7 @@ void main() {
       expect(_textOf(tester, 'today-workout-title'), 'Oberkörper Drücken');
       expect(
         _textOf(tester, 'today-workout-sub'),
-        'Nächstes Training · ≈ 50 Min.',
+        'Nächstes Training · ≈ 61 Min.',
       );
       expect(
         tester.getRect(find.byKey(const ValueKey('today-workout-row'))).top,
@@ -1230,7 +1240,7 @@ void main() {
       await _scrollTo(tester, find.byKey(const ValueKey('today-workout-row')));
       expect(
         _textOf(tester, 'today-workout-sub'),
-        'Heute erledigt · ≈ 50 Min.',
+        'Heute erledigt · ≈ 61 Min.',
       );
     });
 
@@ -1269,7 +1279,7 @@ void main() {
       expect(_textOf(tester, 'today-workout-title'), 'Oberkörper Drücken');
       expect(
         _textOf(tester, 'today-workout-sub'),
-        'Heute erledigt · ≈ 50 Min.',
+        'Heute erledigt · ≈ 61 Min.',
       );
       expect(find.text('Beine', skipOffstage: false), findsNothing);
     });
@@ -1362,7 +1372,7 @@ void main() {
               burnedKcal: 120,
               streak: 3,
               steps: 4200,
-              pick: _pick(),
+              pick: _pick(slot: MealSlot.lunch),
               nextWorkout: _workout(),
               onOpenMealSlot: (_) {},
               onOpenFoodLog: () {},
@@ -1376,6 +1386,22 @@ void main() {
           );
         });
         expect(tester.takeException(), isNull, reason: fall);
+
+        final suggestion = tester.renderObject<RenderParagraph>(
+          find.byKey(const ValueKey('today-meal-sub-lunch')),
+        );
+        expect(suggestion.didExceedMaxLines, isFalse, reason: fall);
+        final pick = tester.renderObject<RenderParagraph>(
+          find.descendant(
+            of: find.text(deL10n.todayPickEyebrow('lunch').toUpperCase()),
+            matching: find.byType(RichText),
+          ),
+        );
+        expect(
+          pick.size.width,
+          greaterThanOrEqualTo(pick.getMinIntrinsicWidth(double.infinity) - .5),
+          reason: 'Mittagessen darf nicht mitten im Wort umbrechen: $fall',
+        );
 
         await _scrollTo(
           tester,

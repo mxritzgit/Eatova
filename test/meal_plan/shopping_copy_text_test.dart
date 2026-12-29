@@ -4,9 +4,11 @@
 
 import 'package:clock/clock.dart';
 import 'package:eatova/src/app/home_store.dart';
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/fitness_recipe.dart';
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/planned_meal.dart';
+import 'package:eatova/src/models/shopping_receipt.dart';
 import 'package:eatova/src/screens/recipes/meal_plan_screen.dart';
 import 'package:eatova/src/services/health_service.dart';
 import 'package:eatova/src/services/notification_service.dart';
@@ -14,6 +16,7 @@ import 'package:eatova/src/services/text_share.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../outbox/outbox_test_helpers.dart' as h;
@@ -63,6 +66,73 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  test('shared text keeps original amounts and ingredient warnings', () async {
+    await initializeDateFormatting();
+    PlannedMeal plan(
+      String title,
+      String ingredients,
+      int day,
+      double servings,
+    ) => PlannedMeal.create(
+      recipe: recipeCatalogEn.first.copyWith(
+        slug: 'user_${title.toLowerCase()}',
+        title: title,
+        ingredients: ingredients,
+        structuredIngredients: const [],
+      ),
+      day: DateTime(2026, 9, day),
+      slot: MealSlot.dinner,
+      servings: servings,
+    );
+    final receipt = buildShoppingReceipt([
+      plan('Bowl', '100 g rice', 7, 2),
+      plan('Curry', '50 g rice\n0.02 g saffron', 8, 1),
+      plan('Pizza', '', 9, 1),
+    ], _today, l10n: enL10n);
+    final text = shoppingReceiptText(
+      receipt,
+      checks: const {},
+      week: 37,
+      meals: 3,
+      l: enL10n,
+    );
+    expect(
+      text,
+      contains('Monday 100 g ${enL10n.mealPlanReceiptOriginalNote}'),
+    );
+    expect(text, contains('Tuesday 50 g'));
+    expect(text, contains('0.02 g Saffron'));
+    expect(text, contains(enL10n.mealPlanNoIngredientsNote(1, 'Pizza (We)')));
+
+    final batch = plan('Bowl', '50 g rice', 7, 1).recipe.copyWith(
+      batchServings: 4,
+      structuredIngredients: [
+        RecipeIngredient(
+          name: 'Rice',
+          grams: 300,
+          per100g: const RecipeNutrition(),
+        ),
+      ],
+    );
+    final mixed = buildShoppingReceipt(
+      [PlannedMeal.create(recipe: batch, day: _today, slot: MealSlot.lunch)],
+      _today,
+      l10n: enL10n,
+    );
+    final mixedText = shoppingReceiptText(
+      mixed,
+      checks: const {},
+      week: 37,
+      meals: 1,
+      l: enL10n,
+    );
+    expect(mixedText, contains('Monday 75 g'));
+    expect(
+      mixedText,
+      contains('Monday 50 g ${enL10n.mealPlanReceiptOriginalNote}'),
+    );
+  });
+
   testWidgets('die Einkaufsliste geht als sauberer Text ins Teilen-Menü, '
       'sonst in die Zwischenablage', (tester) async {
     await withClock(Clock.fixed(_today), () async {

@@ -34,8 +34,17 @@ Future<LocalSyncResult> dispatchSyncOp(EatovaSync sync, SyncOp op) async {
       .timeout(kSyncOperationTimeout);
   final recipe = receipt.recipeMutation;
   final conversion = receipt.mealPlanConversion;
+  var stats = receipt.lifetimeStats ?? conversion?.stats;
+  if (op.kind == SyncOpKind.mealPlanConvert &&
+      receipt.entityDeleted &&
+      stats == null) {
+    // A plan removed on another device never became a meal. Older servers
+    // omit the counters in that receipt. Reconcile the optimistic count
+    // and streak in the same local transaction that removes the diary row.
+    stats = await sync.lifetimeStats.load().timeout(kSyncOperationTimeout);
+  }
   return LocalSyncResult(
-    stats: receipt.lifetimeStats ?? conversion?.stats,
+    stats: stats,
     plan: receipt.plannedMeal,
     meal: receipt.convertedMealDeleted ? null : conversion?.meal,
     convertedMealDeleted: receipt.convertedMealDeleted,

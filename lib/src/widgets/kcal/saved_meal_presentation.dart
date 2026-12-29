@@ -75,7 +75,7 @@ class SavedMealCollection extends StatelessWidget {
                   child: Divider(
                     height: 1,
                     thickness: 1,
-                    indent: dividerInset,
+                    indent: narrowWithLargeText(context) ? 16 : dividerInset,
                     endIndent: 14,
                     color: t.line,
                   ),
@@ -136,6 +136,7 @@ class MealItemRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.t;
     final stacked = MediaQuery.textScalerOf(context).scale(14) > 21;
+    final split = narrowWithLargeText(context);
     final copy = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -168,19 +169,29 @@ class MealItemRow extends StatelessWidget {
           constraints: const BoxConstraints(minHeight: 64),
           child: Padding(
             padding: EdgeInsets.fromLTRB(10, 10, actions.isEmpty ? 14 : 4, 10),
-            child: Row(
-              children: [
-                leading,
-                const SizedBox(width: kRowLeadingGap),
-                Expanded(child: copy),
-                if (!stacked && value != null) ...[
-                  const SizedBox(width: 10),
-                  value!,
-                ],
-                if (actions.isNotEmpty) const SizedBox(width: 2),
-                ...actions,
-              ],
-            ),
+            child: split
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(children: [leading, const Spacer(), ...actions]),
+                      const SizedBox(height: kSpace8),
+                      copy,
+                    ],
+                  )
+                : Row(
+                    children: [
+                      leading,
+                      const SizedBox(width: kRowLeadingGap),
+                      Expanded(child: copy),
+                      if (!stacked && value != null) ...[
+                        const SizedBox(width: 10),
+                        value!,
+                      ],
+                      if (actions.isNotEmpty) const SizedBox(width: 2),
+                      ...actions,
+                    ],
+                  ),
           ),
         ),
       ),
@@ -414,7 +425,8 @@ class SavedMealHeader extends StatelessWidget {
       onTap: onTap,
       expanded: expanded,
       actions: [
-        Column(
+        Flex(
+          direction: narrowWithLargeText(context) ? Axis.horizontal : Axis.vertical,
           mainAxisSize: MainAxisSize.min,
           children: [
             if (onToggleFavorite != null)

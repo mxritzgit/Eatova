@@ -543,6 +543,52 @@ String? sanitizeProductImageUrl(Object? raw) {
   return text;
 }
 
+/// A list of individually valid portions can exceed a diary row's limits.
+/// Check before the model clamps these totals for storage.
+enum MealTotalOverflow {
+  grams,
+  calories,
+  macros;
+
+  static MealTotalOverflow? check(Iterable<MealComponent> items) {
+    var weight = 0;
+    var energy = 0;
+    var protein = 0.0;
+    var carbs = 0.0;
+    var fat = 0.0;
+    for (final item in items) {
+      weight += item.grams;
+      energy += item.caloriesKcal;
+      protein += item.proteinG ?? 0;
+      carbs += item.carbsG ?? 0;
+      fat += item.fatG ?? 0;
+    }
+    if (!isValidMealEstimatedG(weight)) return grams;
+    return forPortion(kcal: energy, macrosG: [protein, carbs, fat]);
+  }
+
+  static MealTotalOverflow? forPortion({
+    required int kcal,
+    required Iterable<double> macrosG,
+  }) {
+    if (!isValidMealCaloriesKcal(kcal)) return calories;
+    if (!macrosG.every(isValidMealMacroG)) return macros;
+    return null;
+  }
+
+  String hint(AppLocalizations l10n) => switch (this) {
+    grams => l10n.foodPortionRangeHint(
+      PlausibilityLimits.portionGramsMin,
+      LoggedMealLimits.estimatedGMax,
+    ),
+    calories => l10n.foodAddItemCaloriesRangeHint(
+      LoggedMealLimits.caloriesKcalMin,
+      LoggedMealLimits.caloriesKcalMax,
+    ),
+    macros => l10n.foodMacroRangeHint,
+  };
+}
+
 class MealAnalysisResult {
   const MealAnalysisResult({
     required this.mealName,
@@ -888,6 +934,27 @@ class MealAnalysisResult {
     kcalPer100G: kcalPer100G,
   );
 
+  /// Validate a resized portion before [adjustedToGrams] caps its totals.
+  /// Scale from the same label values or rounded text as the saved meal.
+  MealTotalOverflow? portionOverflowAt(int grams) {
+    if (hasNoPortionWeight || grams == estimatedGrams) return null;
+    final factor = estimatedGrams <= 0 ? 1.0 : grams / estimatedGrams;
+    double scaled(String text, double? label) {
+      final per100G = checkedMacroPer100G(text, estimatedGrams, label);
+      if (per100G != null) return per100G * grams / 100;
+      return (_macroNumber(text)?.$2 ?? 0) * factor;
+    }
+
+    return MealTotalOverflow.forPortion(
+      kcal: asSingleComponent.previewAtGrams(grams).caloriesKcal,
+      macrosG: [
+        scaled(protein, proteinPer100G),
+        scaled(carbs, carbsPer100G),
+        scaled(fat, fatPer100G),
+      ],
+    );
+  }
+
   /// Rescales the meal to [grams].
   ///
   /// **`caloriesKcal` is authoritative, not `kcalPer100G`** — the calorie count
@@ -968,12 +1035,55 @@ class MealAnalysisResult {
       sourceLabel: sourceLabel,
       barcode: barcode,
       brand: brand,
-      explicitZeroKcal: explicitZeroKcal,
+      // A tiny portion of a known food can round to zero. A legacy zero
+      // without a measurement still stays blocked.
+      explicitZeroKcal: neueKcal == 0 &&
+          (explicitZeroKcal || (ausDichte && caloriesKcal > 0)),
       imageUrl: imageUrl,
       proteinPer100G: protein100,
       carbsPer100G: carbs100,
       fatPer100G: fat100,
     );
+  }
+
+  /// Only the synthesized single component, resized. A replacement with
+  /// its own macros is a real component even if its name and kcal match.
+  int? weightOnlyGrams(List<MealComponent> adjusted) {
+    if (hasItemizedBreakdown || adjusted.length != 1) return null;
+    final single = adjusted.single;
+    final rescaled = asSingleComponent.adjustedToGrams(single.grams);
+    if (single.name != rescaled.name ||
+        single.grams != rescaled.grams ||
+        single.caloriesKcal != rescaled.caloriesKcal ||
+        single.proteinG != rescaled.proteinG ||
+        single.carbsG != rescaled.carbsG ||
+        single.fatG != rescaled.fatG) {
+      return null;
+    }
+    return single.grams;
+  }
+
+  /// An editor can scale meal-level macros even if its components have
+  /// none. Validate the same source the weight or item adjustment will use.
+  MealTotalOverflow? adjustmentOverflow(List<MealComponent> adjustedItems) {
+    final overflow = MealTotalOverflow.check(adjustedItems);
+    if (overflow != null || adjustedItems.every((item) => item.hasMacros)) {
+      return overflow;
+    }
+    final grams = weightOnlyGrams(adjustedItems);
+    if (grams != null) return portionOverflowAt(grams);
+    final factor = _uniformFactor(
+      adjustedItems,
+      items.isEmpty ? [asSingleComponent] : items,
+    );
+    if (factor == null) return null;
+    for (final text in [protein, carbs, fat]) {
+      final value = _macroNumber(text)?.$2;
+      if (value != null && !isValidMealMacroG(value * factor)) {
+        return MealTotalOverflow.macros;
+      }
+    }
+    return null;
   }
 
   /// Takes over the components the user confirmed.
@@ -987,7 +1097,13 @@ class MealAnalysisResult {
   ///    factor 1.0 = confirmed unchanged) — mass scaling is correct here.
   /// 3. **Otherwise** the macros are **unknown**. A wrong number that looks
   ///    precise is worse than a missing one.
-  MealAnalysisResult adjustedToItems(List<MealComponent> adjustedItems) {
+  ///
+  /// A fresh description resolves missing macros per line. Its candidate
+  /// choices can replace any food even when names and weights match.
+  MealAnalysisResult adjustedToItems(
+    List<MealComponent> adjustedItems, {
+    bool allowMacroRescale = true,
+  }) {
     final totalGrams = clampMealEstimatedG(
       adjustedItems.fold<int>(0, (sum, item) => sum + item.grams),
     );
@@ -997,7 +1113,7 @@ class MealAnalysisResult {
 
     final summe = _macrosFromItems(adjustedItems);
     final basis = items.isNotEmpty ? items : <MealComponent>[asSingleComponent];
-    final gleichmaessigerFaktor = summe == null
+    final gleichmaessigerFaktor = allowMacroRescale && summe == null
         ? _uniformFactor(adjustedItems, basis)
         : null;
     final bool makrosUnbekannt = summe == null && gleichmaessigerFaktor == null;
@@ -1058,8 +1174,6 @@ class MealAnalysisResult {
           'calories',
           'estimatedCaloriesKcal',
         ]) ??
-        _positive(_extractFirstInt(json['caloriesKcal']?.toString())) ??
-        _positive(_extractFirstInt(json['calories']?.toString())) ??
         (itemCalories > 0 ? itemCalories : 0);
     // Only a real model value counts as a known portion; the 150 g below is a
     // default and must never serve as the reference for a derived density.
@@ -1078,7 +1192,7 @@ class MealAnalysisResult {
           'estimatedWeightG',
         ]) ??
         (itemGrams > 0 ? itemGrams : null) ??
-        _positive(_unambiguousGramsFromText(json['explanation']?.toString()));
+        _unambiguousGramsFromText(json['explanation']?.toString());
     final estimatedGrams = gemesseneGramm ?? 150;
     // Fallback chain, in this order on purpose:
     //   1. the explicit, plausible model density
@@ -1264,9 +1378,8 @@ class MealAnalysisResult {
       portionNotes: MealResultPortionNote.manual.code,
       sourceLabel: _MealResultSourceCodes.manual,
       barcode: clampBarcode(barcode),
-      // An EXPLICITLY entered 0 (water, zero drink) is a measurement, not the
-      // unknown sentinel — only it may pass the log guard.
-      explicitZeroKcal: kcalPer100G == 0,
+      // This includes a positive label value rounded to zero for the portion.
+      explicitZeroKcal: kalorien == 0 && kcalPer100G >= 0,
       proteinPer100G: proteinPer100G?.toDouble(),
       carbsPer100G: carbsPer100G?.toDouble(),
       fatPer100G: fatPer100G?.toDouble(),
@@ -1280,6 +1393,7 @@ class MealAnalysisResult {
   /// calories through every gram adjustment. An empty [name] stores
   /// [PersistedLabels.quickEntryName], resolved per language on display.
   /// Macros are optional totals in grams; a missing one stays unknown.
+  /// [servings] preserves the portion count when editing these totals.
   factory MealAnalysisResult.quickEntry({
     required String name,
     required int caloriesKcal,
@@ -1287,6 +1401,7 @@ class MealAnalysisResult {
     double? carbsG,
     double? fatG,
     String? barcode,
+    double? servings,
   }) {
     final kalorien = clampMealCaloriesKcal(caloriesKcal);
     String makro(double? gramm) =>
@@ -1303,6 +1418,9 @@ class MealAnalysisResult {
       portionNotes: MealResultPortionNote.quick.code,
       sourceLabel: _MealResultSourceCodes.manual,
       barcode: clampBarcode(barcode),
+      servings: servings != null && servings >= 0.1 && servings <= 100
+          ? servings
+          : null,
       // A typed 0 is a statement (black coffee), not the unknown sentinel.
       explicitZeroKcal: kalorien == 0,
     );
@@ -1353,7 +1471,7 @@ class MealAnalysisResult {
     Map<String, dynamic> product,
     Map<String, dynamic> nutriments,
   ) {
-    final proHundert = _readDouble(nutriments, const [
+    final proHundert = readMealNumber(nutriments, const [
       'energy-kcal_100g',
       'energy_kcal_100g',
     ]);
@@ -1366,7 +1484,7 @@ class MealAnalysisResult {
     }
 
     if (_offBasisIst100G(product)) {
-      final basisWert = _readDouble(nutriments, const ['energy-kcal_value']);
+      final basisWert = readMealNumber(nutriments, const ['energy-kcal_value']);
       if (basisWert != null &&
           isPlausibleKcalPer100G(basisWert) &&
           !(basisWert == 0 && energiePositiv)) {
@@ -1374,7 +1492,7 @@ class MealAnalysisResult {
       }
     }
 
-    final kj = _readDouble(nutriments, const ['energy-kj_100g']);
+    final kj = readMealNumber(nutriments, const ['energy-kj_100g']);
     if (kj != null && !(kj == 0 && energiePositiv)) {
       final umgerechnet = kj / PlausibilityLimits.kjPerKcal;
       if (isPlausibleKcalPer100G(umgerechnet)) {
@@ -1382,7 +1500,7 @@ class MealAnalysisResult {
       }
     }
 
-    final generisch = _readDouble(nutriments, const ['energy_100g']);
+    final generisch = readMealNumber(nutriments, const ['energy_100g']);
     if (generisch != null) {
       final einheit = _firstNonEmptyString(nutriments, const [
         'energy_unit',
@@ -1412,7 +1530,7 @@ class MealAnalysisResult {
         ? product['nutriments'] as Map<String, dynamic>
         : <String, dynamic>{};
     final energiePositiv = _offEnergiePositiv(nutriments);
-    final proHundert = _readDouble(nutriments, const [
+    final proHundert = readMealNumber(nutriments, const [
       'energy-kcal_100g',
       'energy_kcal_100g',
     ]);
@@ -1420,19 +1538,22 @@ class MealAnalysisResult {
       return proHundert == 0 && !energiePositiv;
     }
     if (_offBasisIst100G(product)) {
-      final basisWert = _readDouble(nutriments, const ['energy-kcal_value']);
+      final basisWert = readMealNumber(nutriments, const ['energy-kcal_value']);
       if (basisWert != null) {
         return basisWert == 0 && !energiePositiv;
       }
     }
-    final kj = _readDouble(nutriments, const ['energy-kj_100g', 'energy_100g']);
+    final kj = readMealNumber(nutriments, const [
+      'energy-kj_100g',
+      'energy_100g',
+    ]);
     return kj != null && kj == 0 && !energiePositiv;
   }
 
   /// Whether a kJ or unit-less energy field per 100 g holds more than 0.
   static bool _offEnergiePositiv(Map<String, dynamic> nutriments) {
     for (final key in const ['energy-kj_100g', 'energy_100g']) {
-      final wert = _readDouble(nutriments, <String>[key]);
+      final wert = readMealNumber(nutriments, <String>[key]);
       if (wert != null && wert.isFinite && wert > 0) return true;
     }
     return false;
@@ -1444,7 +1565,7 @@ class MealAnalysisResult {
   /// implausible energy value: scaled to the serving, a unit slip in the
   /// record would otherwise reach the diary as a measurement.
   static double? _offMacroPer100G(Map<String, dynamic> nutriments, String key) {
-    final wert = _readDouble(nutriments, <String>[key]);
+    final wert = readMealNumber(nutriments, <String>[key]);
     if (wert == null ||
         !wert.isFinite ||
         wert < 0 ||
@@ -1468,7 +1589,7 @@ class MealAnalysisResult {
   /// portion. Rather than clamping it to 10000 g (inventing a 10 kg plate),
   /// fall back to the 100 g base the nutriments are normalised to anyway.
   static int _offServingGrams(Map<String, dynamic> product) {
-    final menge = _readDouble(product, const ['serving_quantity']);
+    final menge = readMealNumber(product, const ['serving_quantity']);
     if (menge != null && isPlausiblePortionGrams(menge)) {
       return clampPortionGrams(menge);
     }
@@ -1530,6 +1651,13 @@ class MealAnalysisResult {
         continue;
       }
       final aktuell = neuG / altG;
+      // A replacement may have the same name and weight but new nutrition.
+      // Accept either rounding of a rescale (from density or from kcal).
+      if (neu[i].caloriesKcal != alt[i].adjustedToGrams(neuG).caloriesKcal &&
+          neu[i].caloriesKcal !=
+              clampMealCaloriesKcal(alt[i].caloriesKcal * aktuell)) {
+        return null;
+      }
       if (faktor == null) {
         faktor = aktuell;
       } else if ((aktuell - faktor).abs() > faktor * 0.02) {
@@ -1543,57 +1671,25 @@ class MealAnalysisResult {
   // Reading with "<= 0 means missing" semantics
   // -------------------------------------------------------------------------
 
-  static int? _positive(int? value) =>
-      value == null || value <= 0 ? null : value;
+  /// A missing or invalid primary value must not hide a valid alias.
+  static int? _readPositiveInt(Map<String, dynamic> json, List<String> keys) {
+    for (final key in keys) {
+      final value = parseMealNumber(json[key])?.round();
+      if (value != null && value > 0) return value;
+    }
+    return null;
+  }
 
-  /// Like [_readInt], but `0` and negative values count as "missing".
-  static int? _readPositiveInt(Map<String, dynamic> json, List<String> keys) =>
-      _positive(_readInt(json, keys));
-
-  /// Like [_readDouble], but `<= 0`, non-finite and physically impossible
+  /// Like [readMealNumber], but `<= 0`, non-finite and physically impossible
   /// densities (> 900 kcal/100 g) count as "missing".
   static double? _readPlausibleDouble(
     Map<String, dynamic> json,
     List<String> keys,
   ) {
-    final wert = _readDouble(json, keys);
-    if (wert == null || !wert.isFinite || wert <= 0) {
-      return null;
-    }
-    return isPlausibleKcalPer100G(wert) ? wert : null;
-  }
-
-  static int? _readInt(Map<String, dynamic> json, List<String> keys) {
     for (final key in keys) {
-      final value = json[key];
-      if (value is int) {
+      final value = parseMealNumber(json[key]);
+      if (value != null && value > 0 && isPlausibleKcalPer100G(value)) {
         return value;
-      }
-      if (value is double) {
-        return value.round();
-      }
-      if (value is String) {
-        final parsed = _extractFirstInt(value);
-        if (parsed != null) {
-          return parsed;
-        }
-      }
-    }
-    return null;
-  }
-
-  static double? _readDouble(Map<String, dynamic> json, List<String> keys) {
-    for (final key in keys) {
-      final value = json[key];
-      if (value is num) {
-        return value.toDouble();
-      }
-      if (value is String) {
-        final normalized = value.replaceAll(',', '.');
-        final match = RegExp(r'\d+(?:\.\d+)?').firstMatch(normalized);
-        if (match != null) {
-          return double.tryParse(match.group(0)!);
-        }
       }
     }
     return null;
@@ -1682,18 +1778,8 @@ class MealAnalysisResult {
   /// the rule for product data and described meals): a "250 g" carbs line
   /// on a 200 g plate would reach the day totals as a measurement.
   static String _macroTextFromRaw(Object? raw, {int? portionGrams}) {
-    if (raw == null) {
-      return _makroUnbekannt;
-    }
-    final double? wert;
-    if (raw is num) {
-      wert = raw.toDouble();
-    } else {
-      final normalized = raw.toString().replaceAll(',', '.');
-      final match = RegExp(r'-?\d+(?:\.\d+)?').firstMatch(normalized);
-      wert = match == null ? null : double.tryParse(match.group(0)!);
-    }
-    if (wert == null || !wert.isFinite || wert < 0) {
+    final wert = parseMealNumber(raw);
+    if (wert == null || wert < 0) {
       return _makroUnbekannt;
     }
     if (portionGrams != null &&
@@ -1704,14 +1790,6 @@ class MealAnalysisResult {
     return _formatMacroG(wert);
   }
 
-  static int? _extractFirstInt(String? value) {
-    if (value == null) {
-      return null;
-    }
-    final match = RegExp(r'\d+').firstMatch(value);
-    return match == null ? null : int.tryParse(match.group(0)!);
-  }
-
   /// First gram figure in a text, decimals included ("0,49 g" is 0.49, not
   /// 49). Only for OFF's `serving_size`, a field that carries exactly ONE
   /// serving. For model explanation text see [_unambiguousGramsFromText].
@@ -1720,15 +1798,13 @@ class MealAnalysisResult {
       return null;
     }
     final match = _servingGramsPattern.firstMatch(value.toLowerCase());
-    return match == null
-        ? null
-        : double.tryParse(match.group(1)!.replaceAll(',', '.'));
+    return parseMealNumber(match?.group(1));
   }
 
   /// A number not started mid-number, then a gram unit ("g", "gr", "gramm",
   /// "grams") not followed by a letter: "1 glass" holds no gram figure.
   static final RegExp _servingGramsPattern = RegExp(
-    r'(?<![\d.,])(\d+(?:[.,]\d+)?)\s*g(?:r|rs|ramm|ramme|rammes|rams?)?'
+    r'(?<![\d.,])([-\u2212]?\d+(?:[.,]\d+)?)\s*g(?:r|rs|ramm|ramme|rammes|rams?)?'
     r'(?![a-zäöüß])',
   );
 
@@ -1742,13 +1818,12 @@ class MealAnalysisResult {
     if (value == null) {
       return null;
     }
-    final treffer = RegExp(
-      r'(\d{2,4})\s*g(?:ramm|rams)?\b',
-    ).allMatches(value.toLowerCase()).toList(growable: false);
-    if (treffer.length != 1) {
-      return null;
-    }
-    return int.tryParse(treffer.single.group(1)!);
+    final matches = _servingGramsPattern.allMatches(value.toLowerCase());
+    if (matches.length != 1) return null;
+    final grams = parseMealNumber(matches.single.group(1));
+    return grams != null && isPlausiblePortionGrams(grams)
+        ? grams.round()
+        : null;
   }
 
   /// Reference densities for a handful of raw foods the model often returns
@@ -1847,25 +1922,26 @@ class MealAnalysisResult {
     fatG: item.fatG,
   );
 
+  static (String, double)? _macroNumber(String value) {
+    final token = RegExp(r'(\d+(?:[,.]\d+)?)').firstMatch(value)?.group(1);
+    if (token == null) return null;
+    final number = double.tryParse(token.replaceAll(',', '.'));
+    return number == null ? null : (token, number);
+  }
+
   /// Scales the number inside a macro text by [factor].
   ///
   /// Only valid for **uniform** portion changes: same dish, more or less of it.
   /// Once the composition changes, the mass ratio is the wrong measure — see
   /// [adjustedToItems].
   static String _scaleMacroText(String value, double factor) {
-    final match = RegExp(r'(\d+(?:[,.]\d+)?)').firstMatch(value);
-    if (match == null) {
-      return value;
-    }
-    final number = double.tryParse(match.group(1)!.replaceAll(',', '.'));
-    if (number == null) {
-      return value;
-    }
-    final scaled = clampMealMacroG(number * factor);
+    final parsed = _macroNumber(value);
+    if (parsed == null) return value;
+    final scaled = clampMealMacroG(parsed.$2 * factor);
     final formatted = (scaled - scaled.roundToDouble()).abs() < 0.05
         ? scaled.round().toString()
         : scaled.toStringAsFixed(1);
-    return value.replaceFirst(match.group(1)!, formatted.replaceAll('.', ','));
+    return value.replaceFirst(parsed.$1, formatted.replaceAll('.', ','));
   }
 
   /// Normalises a raw model value (`'high'`/`'HIGH'`/`'High'` — the model is

@@ -29,6 +29,7 @@ const durableCacheSlotNames = {
   'health_prompt',
   'health_weight_import',
   'ai_consent',
+  'pending_ai_withdrawal',
   'coach_quota',
   'weekly_result_seen',
   'plan_status',

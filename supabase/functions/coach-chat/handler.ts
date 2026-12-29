@@ -891,7 +891,6 @@ function keepWorkerAlive(work: Promise<unknown>): void {
 }
 
 export const PROMPT_LEAK_GUARD = {
-  words: SHINGLE_WORDS,
   shingles: PROMPT_SHINGLES as ReadonlySet<string>,
   leaks: leaksPrompt,
 };

@@ -258,14 +258,15 @@ Future<void> _tap(WidgetTester tester, String key, String step) async {
   expect(target, findsWidgets, reason: '$step: $key fehlt');
   await tester.ensureVisible(target.first);
   await _settle(tester);
-  // A target taller than the visible scroll area (320 px at 2x text leaves
-  // the add sheet ~80 px) has its centre off screen; a finger taps the part
-  // that shows, just below its top edge.
-  final rect = tester.getRect(target.first);
-  final screen = tester.view.physicalSize / tester.view.devicePixelRatio;
-  final point = rect.center.dy < screen.height
-      ? rect.center
-      : Offset(rect.center.dx, rect.top + 16);
+  // A long diary entry can exceed its viewport at 2x text. The centre may
+  // be on screen but underneath the dock. Tap only a hit-tested part.
+  final visible = const [
+    Alignment.center,
+    Alignment(0, -.9),
+    Alignment(0, .9),
+  ].where((at) => target.first.hitTestable(at: at).evaluate().isNotEmpty);
+  expect(visible, isNotEmpty, reason: '$step: $key nicht antippbar');
+  final point = visible.first.withinRect(tester.getRect(target.first));
   if (longPress) {
     await tester.longPressAt(point);
   } else {

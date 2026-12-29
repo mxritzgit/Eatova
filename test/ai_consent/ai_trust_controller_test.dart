@@ -142,6 +142,25 @@ void main() {
       expect(controller.record?.pendingUpload, isFalse);
     });
 
+    test(
+      'Resume sendet nur einen ausstehenden Widerruf, ohne Abfrage',
+      () async {
+        final log = FakeAiTrustLog(rows: [grantedRecord()]);
+        final controller = await aiTrustController(log: log);
+        await controller.retryPendingRevocations();
+        log.failWrites = true;
+        expect(await controller.withdraw(), isFalse);
+        log.failWrites = false;
+        await Future.wait([
+          controller.retryPendingRevocations(),
+          controller.retryPendingRevocations(),
+        ]);
+        expect(log.rows.map((r) => r.granted), [true, false]);
+        expect(controller.record?.pendingUpload, isFalse);
+        expect(log.latestCalls, 1, reason: 'only startup reads the server');
+      },
+    );
+
     test('offline bleibt er offen, der naechste Abgleich laedt ihn hoch '
         'und ein Server-Grant macht ihn nicht rueckgaengig', () async {
       final log = FakeAiTrustLog(rows: [grantedRecord()]);

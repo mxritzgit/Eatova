@@ -214,7 +214,7 @@ class _FoodPreferencesSheetState extends State<FoodPreferencesSheet> {
     final saved = await tryPersistChange(context, () => widget.onSave(draft));
     if (!mounted) return;
     setState(() => _saving = false);
-    if (saved) Navigator.of(context).pop();
+    if (saved) finishOwnRoute(context);
   }
 
   Future<void> _askDiscard() async {
@@ -226,7 +226,7 @@ class _FoodPreferencesSheetState extends State<FoodPreferencesSheet> {
     );
     _discardOpen = false;
     if (!mounted || !discard) return;
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   @override
@@ -261,7 +261,6 @@ class _FoodPreferencesSheetState extends State<FoodPreferencesSheet> {
           SheetHandle(onDismiss: () => Navigator.of(context).maybePop()),
           SheetHeader(
             title: l10n.foodPrefsSheetTitle,
-            subtitle: l10n.foodPrefsSheetSubtitle,
             onClose: () => Navigator.of(context).maybePop(),
             closeEnabled: !_saving,
             closeKey: const ValueKey('food-prefs-close'),
@@ -272,6 +271,18 @@ class _FoodPreferencesSheetState extends State<FoodPreferencesSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
+                  // Keep the close button pinned, but let the explanation
+                  // scroll away when the keyboard leaves little space.
+                  Text(
+                    l10n.foodPrefsSheetSubtitle,
+                    style: AppType.ui(
+                      13,
+                      weight: FontWeight.w500,
+                      color: t.ink2,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
                   _GroupHeading(l10n.foodPrefsDietLabel),
                   for (final diet in DietPreference.values)
                     Padding(

@@ -208,15 +208,16 @@ class RecipesScreen extends StatefulWidget {
 final Duration kRecipeUndoWindow =
     kSnackAction + const Duration(milliseconds: 800);
 
-/// A delete inside its undo window.
+/// A delete inside its undo window or awaiting the local commit.
 class _PendingDelete {
-  const _PendingDelete(this.recipe, this.timer);
+  _PendingDelete(this.recipe, this.timer, this.isSessionCurrent);
 
   final FitnessRecipe recipe;
+  final bool Function()? isSessionCurrent;
+  bool committing = false;
 
-  /// Null while a screen reader is on: the undo toast then stays until it is
-  /// used or leaves, and the window ends with it ([showAppSnack]'s
-  /// `onClosed`), not after [kRecipeUndoWindow].
+  /// The minimum window for a regular delete, even if the toast is replaced.
+  /// When a screen reader is already on, the toast alone controls the window.
   final Timer? timer;
 }
 
@@ -586,7 +587,8 @@ class _RecipesScreenState extends State<RecipesScreen> {
       _userRecipes = List<FitnessRecipe>.of(widget.initialUserRecipes);
     }
     for (final slug in _pendingDeletes.keys.toList(growable: false)) {
-      if (widget.isDeletePending?.call(slug) == false) {
+      if (_pendingDeletes[slug]?.isSessionCurrent?.call() == false ||
+          widget.isDeletePending?.call(slug) == false) {
         _pendingDeletes.remove(slug)?.timer?.cancel();
       }
     }
@@ -805,7 +807,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
           addLabel: openPlan == null ? null : l10n.recipeEditMealPlan,
           onAdd: openPlan,
           opensPlan: true,
-          readOnlyDetail: true,
+          plannedServings: pick.servings,
         );
       }
       final loggable = planned
@@ -819,7 +821,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
         proteinG: pick.proteinG,
         addLabel: l10n.recipesHeroAddToSlot(pick.slot.name),
         onAdd: loggable ? () => _addPick(pick) : null,
-        readOnlyDetail: planned,
+        plannedServings: planned ? pick.servings : null,
       );
     }
     if (goalMatches.isEmpty) return null;
@@ -893,6 +895,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
         recipe: recipe,
         onSave: (slot, servings) => _logFromSlotPicker(recipe, slot, servings),
       ),
+      dragHandle: false,
       enableDrag: false,
     );
   }
@@ -947,13 +950,15 @@ class _RecipesScreenState extends State<RecipesScreen> {
     avoidances: widget.avoidances,
   );
 
-  /// [readOnly]: a planned meal's snapshot — viewing only; it is logged by
+  /// [plannedServings]: a planned meal's snapshot — viewing only; logged by
   /// the hero through the meal plan, and edits belong to the recipe itself.
-  void _openRecipe(FitnessRecipe recipe, {bool readOnly = false}) {
+  void _openRecipe(FitnessRecipe recipe, {double? plannedServings}) {
+    final readOnly = plannedServings != null;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => RecipeDetailScreen(
           recipe: recipe,
+          servings: plannedServings,
           onAddMeal: widget.onAddMeal,
           avoidances: widget.avoidances,
           showAddAction: !readOnly,
@@ -1050,17 +1055,30 @@ class _RecipesScreenState extends State<RecipesScreen> {
   }
 
   /// Hides a user recipe and opens its undo window. Called from the detail
-  /// screen. Nothing is persisted yet: the store hook and the photo deletion
-  /// run in [_commitDelete] once the window has passed (or on dispose), so an
-  /// undo needs no upsert and the device-only photo bytes never go early.
+  /// screen. Only [_commitDelete] writes to the store, so undo needs no upsert.
   void _deleteUserRecipe(FitnessRecipe recipe) {
     _pendingDeletes[recipe.slug]?.timer?.cancel();
-    final heldByReader = MediaQuery.accessibleNavigationOf(context);
-    final pending = _PendingDelete(
+    var toastClosed = false;
+    late final _PendingDelete pending;
+    // A reader may start after deletion. Never commit behind a visible
+    // Undo, even when the ordinary timer has already elapsed.
+    void commitWhenReady() {
+      if (!mounted ||
+          _disposing ||
+          !toastClosed ||
+          pending.timer?.isActive == true ||
+          !identical(_pendingDeletes[recipe.slug], pending)) {
+        return;
+      }
+      unawaited(_commitDelete(recipe));
+    }
+
+    pending = _PendingDelete(
       recipe,
-      heldByReader
+      MediaQuery.accessibleNavigationOf(context)
           ? null
-          : Timer(kRecipeUndoWindow, () => unawaited(_commitDelete(recipe))),
+          : Timer(kRecipeUndoWindow, commitWhenReady),
+      widget.isSessionCurrent,
     );
     setState(() => _pendingDeletes[recipe.slug] = pending);
     widget.onDeletePendingChanged?.call(recipe.slug, pending: true);
@@ -1076,24 +1094,26 @@ class _RecipesScreenState extends State<RecipesScreen> {
       tone: SnackTone.error,
       action: SnackBarAction(
         label: l10n.commonUndo,
-        onPressed: () => _undoDelete(recipe.slug),
+        onPressed: () => _undoDelete(pending),
       ),
-      // Only this delete: a later delete of the same recipe has its own toast.
-      onClosed: heldByReader
-          ? (_) {
-              if (identical(_pendingDeletes[recipe.slug], pending)) {
-                unawaited(_commitDelete(recipe));
-              }
-            }
-          : null,
+      onClosed: (_) {
+        toastClosed = true;
+        commitWhenReady();
+      },
     );
   }
 
   /// Undo tap inside the window: cancel the timer and show the recipe again.
   /// A no-op once the delete has been committed.
-  void _undoDelete(String slug) {
-    final pending = _pendingDeletes.remove(slug);
-    if (pending == null) return;
+  void _undoDelete(_PendingDelete pending) {
+    final slug = pending.recipe.slug;
+    if (!identical(_pendingDeletes[slug], pending) ||
+        pending.committing ||
+        !_sessionCurrent ||
+        pending.isSessionCurrent?.call() == false) {
+      return;
+    }
+    _pendingDeletes.remove(slug);
     pending.timer?.cancel();
     widget.onDeletePendingChanged?.call(slug, pending: false);
     if (mounted) setState(() {});
@@ -1101,37 +1121,63 @@ class _RecipesScreenState extends State<RecipesScreen> {
 
   /// Persists a delete whose undo window has passed.
   Future<void> _commitDelete(FitnessRecipe recipe) async {
-    final pending = _pendingDeletes.remove(recipe.slug);
-    if (pending == null) return;
+    final pending = _pendingDeletes[recipe.slug];
+    if (pending == null || pending.committing) return;
+    if (pending.isSessionCurrent?.call() == false ||
+        widget.isSessionCurrent?.call() == false) {
+      return;
+    }
     if (widget.isDeletePending?.call(recipe.slug) == false) {
+      _pendingDeletes.remove(recipe.slug);
       if (mounted && !_disposing) setState(() {});
       return;
     }
-    _userRecipes = _userRecipes
-        .where((r) => r.slug != recipe.slug)
-        .toList(growable: true);
-    if (mounted && !_disposing) setState(() {});
-    // Store first, window flag second: the store drops the row itself, so no
-    // reader sees the recipe come back for a frame between the two calls.
-    final lieferung = widget.onDeleteRecipe?.call(recipe.slug);
-    if (!_disposing) {
+    // Hide via the pending flag until the commit succeeds. On failure the
+    // latest row (including any intervening store update) remains intact.
+    pending.committing = true;
+    SyncDelivery? delivery;
+    try {
+      delivery = await _melde(widget.onDeleteRecipe?.call(recipe.slug));
+    } catch (_) {
+      // The local commit failed. Never expose the storage error.
+    }
+    if (!mounted ||
+        !_sessionCurrent ||
+        pending.isSessionCurrent?.call() == false) {
+      return;
+    }
+    if (identical(_pendingDeletes[recipe.slug], pending)) {
+      setState(() {
+        _pendingDeletes.remove(recipe.slug);
+        if (delivery != null) {
+          _userRecipes = _userRecipes
+              .where((r) => r.slug != recipe.slug)
+              .toList(growable: true);
+        }
+      });
       widget.onDeletePendingChanged?.call(recipe.slug, pending: false);
     }
-    final ausgang = await _melde(lieferung);
     // A delivered deletion is retained in version history. Its device-local
     // image belongs to that version until a complete reference sweep says
     // otherwise; deleting it here would make restoration lose the photo.
-    // Delivered is what the undo toast already implied; only a queued outcome
-    // needs the honest follow-up (Gap E).
-    if (!mounted || ausgang == SyncDelivery.delivered) return;
+    if (delivery == SyncDelivery.delivered) return;
     // Hidden tab (the IndexedStack mutes it via TickerMode): a toast nobody
     // can see would only surface later in the wrong place. Stay silent.
     if (!TickerMode.valuesOf(context).enabled) return;
+    if (delivery == null) {
+      showAppSnack(
+        context,
+        context.l10n.commonLocalSaveFailed,
+        tone: SnackTone.error,
+        duration: kSnackError,
+      );
+      return;
+    }
     showAppSnack(
       context,
       deliveryHint(
         context.l10n.recipesDeletedSuccess(recipe.displayTitle(context.l10n)),
-        ausgang,
+        delivery,
         context.l10n,
       ),
       icon: AppIcons.delete,
@@ -1147,7 +1193,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
   Future<void> _openCreateSheet() async {
     // Deliberately not `showEatovaSheet`: a drag on Material's handle goes
     // through `BottomSheet._handleDragEnd → Navigator.pop`, bypassing both
-    // `PopScope` and `_DiscardDragGuard` — a silent hole in the D5 discard
+    // `PopScope` and `SheetDismissGuard` — a silent hole in the D5 discard
     // guard. The sheet draws its own shell and handle; only the scrim is
     // shared.
     final ergebnis = await showModalBottomSheet<RezeptEntwurfErgebnis>(
@@ -1256,8 +1302,10 @@ class _RecipesScreenState extends State<RecipesScreen> {
           gutter(
             _RecipeHeroCard(
               model: hero,
-              onView: () =>
-                  _openRecipe(hero.recipe, readOnly: hero.readOnlyDetail),
+              onView: () => _openRecipe(
+                hero.recipe,
+                plannedServings: hero.plannedServings,
+              ),
               saved: canSave && isFavorite(favorite),
               onToggleSave: canSave ? () => _toggleFavorite(favorite) : null,
             ),

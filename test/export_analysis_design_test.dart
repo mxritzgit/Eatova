@@ -228,7 +228,14 @@ void main() {
       final section = find.byKey(
         const ValueKey('export-expand-logged_meals'),
       );
-      await tester.scrollUntilVisible(section, 200);
+      await tester.scrollUntilVisible(
+        section,
+        200,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
       // Clear of the copy snack at the sheet's foot.
       await Scrollable.ensureVisible(
         tester.element(section),
@@ -257,6 +264,8 @@ void main() {
       final next = find.byKey(const ValueKey('export-next-logged_meals'));
       await tester.ensureVisible(next);
       await tester.pumpAndSettle();
+      await tester.tap(next);
+      // Both taps saw page one. The second must not skip the next records.
       await tester.tap(next);
       await tester.pumpAndSettle();
       expect(find.text('Bowl 3'), findsOneWidget);

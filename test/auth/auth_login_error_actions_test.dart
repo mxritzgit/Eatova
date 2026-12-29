@@ -99,6 +99,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('screen-auth')), findsOneWidget);
 
+    // The signup note itself lets the user return without registering again.
+    final action = find.byKey(const ValueKey('auth-enter-code'));
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('code-field')), findsOneWidget);
+    expect(find.textContaining('moritz@example.com'), findsOneWidget);
+    expect(repo.signupResends, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('auth-code-back')));
+    await tester.pumpAndSettle();
+
     // Login mode, same address.
     await tester.ensureVisible(find.byKey(const ValueKey('auth-toggle-login')));
     await tester.tap(find.byKey(const ValueKey('auth-toggle-login')));
@@ -107,7 +118,6 @@ void main() {
 
     expect(find.byKey(const ValueKey('auth-error')), findsOneWidget);
     expect(find.text(deL10n.authErrorEmailNotConfirmed), findsOneWidget);
-    final action = find.byKey(const ValueKey('auth-enter-code'));
     expect(action, findsOneWidget, reason: 'die Meldung braucht einen Ausweg');
     expect(tester.getSemantics(action),
         isSemantics(isButton: true, label: deL10n.authEnterCodeCta));
@@ -127,6 +137,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(repo.signupResends, ['moritz@example.com']);
     expect(repo.passwordResets, isEmpty);
+
+    await tester.tap(find.byKey(const ValueKey('auth-code-back')));
+    await tester.pumpAndSettle();
+    expect(action, findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('auth-email-field')),
+      'other@example.com',
+    );
+    await tester.pumpAndSettle();
+    expect(action, findsNothing);
+    expect(find.text(deL10n.authErrorEmailNotConfirmed), findsNothing);
   });
 
   testWidgets('ohne Bestaetigungs-Fehler gibt es keine Code-Aktion',

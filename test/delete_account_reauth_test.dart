@@ -379,6 +379,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('Code wird angefordert…'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
 
     repo.freigeben();
     await tester.pumpAndSettle();

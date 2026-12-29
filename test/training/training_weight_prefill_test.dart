@@ -1,6 +1,7 @@
 import 'package:eatova/src/models/coach_training_proposal.dart';
 import 'package:eatova/src/models/training_history.dart';
 import 'package:eatova/src/models/training_insights.dart';
+import 'package:eatova/src/models/training_log.dart';
 import 'package:eatova/src/models/training_plan.dart';
 import 'package:eatova/src/models/training_session.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -111,6 +112,46 @@ void main() {
       _session(plan, 3, [null, null, null]),
     ];
     expect(weights(history), [50, 55]);
+  });
+
+  test('a repeated exercise uses the performed weighted block', () {
+    final other = TrainingPlan(
+      id: 'other',
+      proposal: plan.proposal.copyWith(
+        workouts: [
+          TrainingWorkout(
+            title: 'Warm-up and work',
+            exercises: [
+              bench.copyWith(sets: 1),
+              bench.copyWith(id: 'work', sets: 1),
+            ],
+          ),
+        ],
+      ),
+    );
+    for (final warmUp in [false, true]) {
+      final history = [
+        buildPlanAttachedLog(
+          historyId: '00000000-0000-4000-8000-000000000001',
+          plan: other,
+          workoutIndex: 0,
+          sets: [
+            [PlanAttachedSet(done: warmUp, reps: 8)],
+            const [PlanAttachedSet(done: true, reps: 8, weightKg: 50)],
+          ],
+          performedOn: _start.toLocal(),
+          now: _start,
+        ),
+      ];
+      expect(weights(history), [50], reason: 'warm-up done: $warmUp');
+      final hint = trainingProgressionFor(
+        history,
+        planId: plan.id,
+        exercise: bench,
+        now: _start,
+      );
+      expect(hint?.weightKg, 52.5, reason: 'warm-up done: $warmUp');
+    }
   });
 
   test('without any weighted session there is nothing to prefill', () {

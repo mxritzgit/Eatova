@@ -1,12 +1,18 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eatova/src/l10n/l10n.dart';
+import 'package:eatova/src/models/logged_meal.dart';
+import 'package:eatova/src/models/meal_analysis_result.dart';
+import 'package:eatova/src/models/plan_status.dart';
 import 'package:eatova/src/screens/meal_analysis_screen.dart';
 import 'package:eatova/src/widgets/design/design.dart';
 
 import 'support/harness.dart';
+import 'support/design_capture.dart';
+import 'support/subscription_fakes.dart';
 
 // Food owns its gutters; the capture dock sits above the app navigation.
 
@@ -26,7 +32,7 @@ Future<void> _pumpFoodTab(WidgetTester tester, {double textScale = 1.0}) async {
     tester,
     Scaffold(
       // Page ground comes from the theme; a hard constant would rule out
-      // light mode. The nav bar carries the same four items as the real
+      // light mode. The nav bar carries the same five items as the real
       // home page so the harness measures what the app draws.
       bottomNavigationBar: AppNavBar(
         index: 1,
@@ -43,6 +49,10 @@ Future<void> _pumpFoodTab(WidgetTester tester, {double textScale = 1.0}) async {
           AppNavItem(
             icon: AppSymbol.recipes,
             label: 'Rezepte',
+          ),
+          AppNavItem(
+            icon: AppSymbol.training,
+            label: 'Training',
           ),
           AppNavItem(
             icon: AppSymbol.coach,
@@ -63,6 +73,47 @@ Future<void> _pumpFoodTab(WidgetTester tester, {double textScale = 1.0}) async {
 }
 
 void main() {
+  setUpAll(loadDesignFonts);
+
+  testWidgets('A wrapped quota hint leaves the last diary action visible', (
+    tester,
+  ) async {
+    await withClock(Clock.fixed(kPlanDay), () async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      addTearDown(tester.view.reset);
+      final account = await subscriptionController(
+        log: FakeSubscriptionLog(plan: planOf(PlanTier.free, analysesUsed: 3)),
+      );
+      final snack = LoggedMeal(
+        id: 'snack',
+        result: MealAnalysisResult.quickEntry(name: 'Brot', caloriesKcal: 125),
+        loggedAt: kPlanDay.toLocal(),
+        forcedSlot: MealSlot.snack,
+      );
+      await pumpLocalized(
+        tester,
+        withSubscription(
+          account,
+          MealAnalysisScreen(
+            dailyConsumedKcal: 125,
+            selectedDate: snack.loggedAt,
+            loggedMeals: [snack],
+          ),
+        ),
+        textScale: 2,
+        settle: true,
+      );
+      expect(find.text(deL10n.foodMacrosMissingEntries(1)), findsOneWidget);
+      final add = find.byKey(const ValueKey('food-slot-add-snack'));
+      await tester.ensureVisible(add);
+      await tester.pumpAndSettle();
+      final hint = find.byKey(const ValueKey('plan-remaining-analyses'));
+      expect(tester.getBottomLeft(add).dy, lessThan(tester.getTopLeft(hint).dy));
+      expect(add.hitTestable(), findsOneWidget);
+    });
+  });
+
   testWidgets('Food shows the selected date exactly once', (tester) async {
     await _pumpFoodTab(tester);
     final date = tester.widget<Text>(
@@ -89,7 +140,7 @@ void main() {
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
-    await _pumpFoodTab(tester, textScale: 1.3);
+    await _pumpFoodTab(tester, textScale: 2);
 
     // The round buttons are icon-only; their names live in semantics, and
     // the capsule's placeholder never wraps out of the 54 px dock.
@@ -110,6 +161,17 @@ void main() {
       ),
     );
     expect(placeholder.maxLines, 1);
+    tester.view.physicalSize = const Size(320, 568) * 3;
+    await tester.pumpAndSettle();
+    for (final key in ['food-search', 'nav-Rezepte', 'nav-Training']) {
+      final label = tester.renderObject<RenderParagraph>(
+        find.descendant(
+          of: find.byKey(ValueKey(key)),
+          matching: find.byType(RichText),
+        ),
+      );
+      expect(label.didExceedMaxLines, isFalse, reason: key);
+    }
     expect(
       tester.getSize(find.byKey(const ValueKey('food-entry-dock'))).height,
       54,

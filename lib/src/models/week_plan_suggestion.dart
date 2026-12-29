@@ -79,10 +79,12 @@ final class WeekPlanSuggestion {
     required this.poolSizes,
     required this.dailyKcalGoal,
     required Map<String, int> existingKcal,
+    required Map<String, int> unknownKcalCount,
     required Map<String, int> existingCount,
     required Map<String, Set<String>> existingIds,
     required Map<WeekPlanPool, List<_Candidate>> pools,
   }) : _existingKcal = existingKcal,
+       _unknownKcalCount = unknownKcalCount,
        _existingCount = existingCount,
        _existingIds = existingIds,
        _pools = pools;
@@ -99,11 +101,12 @@ final class WeekPlanSuggestion {
   final int dailyKcalGoal;
 
   final Map<String, int> _existingKcal;
+  final Map<String, int> _unknownKcalCount;
   final Map<String, int> _existingCount;
   final Map<String, Set<String>> _existingIds;
   final Map<WeekPlanPool, List<_Candidate>> _pools;
 
-  /// The planned kcal of [day]: its existing entries (eaten ones included,
+  /// The known kcal of [day]: its existing entries (eaten ones included,
   /// as in the plan's day line) plus the suggested meals.
   int kcalOn(String day) =>
       (_existingKcal[day] ?? 0) +
@@ -112,8 +115,12 @@ final class WeekPlanSuggestion {
   /// Entries [day] already holds; the suggestion leaves them alone.
   int existingOn(String day) => _existingCount[day] ?? 0;
 
-  /// Whether [day] lies within [weekPlanKcalBand] of the daily goal.
-  bool fitsGoal(String day) => _miss(kcalOn(day), dailyKcalGoal) == 0;
+  /// Existing meals omitted from [kcalOn] because they cannot be logged.
+  int withoutKcalOn(String day) => _unknownKcalCount[day] ?? 0;
+
+  /// A partial sum cannot confirm the daily goal.
+  bool fitsGoal(String day) =>
+      withoutKcalOn(day) == 0 && _miss(kcalOn(day), dailyKcalGoal) == 0;
 
   /// Pools whose recipes repeat because fewer fit than the week needs.
   List<WeekPlanPool> get thinPools => [
@@ -161,6 +168,7 @@ final class WeekPlanSuggestion {
     poolSizes: poolSizes,
     dailyKcalGoal: dailyKcalGoal,
     existingKcal: _existingKcal,
+    unknownKcalCount: _unknownKcalCount,
     existingCount: _existingCount,
     existingIds: _existingIds,
     pools: _pools,
@@ -241,6 +249,7 @@ WeekPlanSuggestion suggestWeekPlan({
   final usage = <String, int>{};
   final occupied = <WeekPlanSlot>{...skipped};
   final existingKcal = <String, int>{};
+  final unknownKcalCount = <String, int>{};
   final existingCount = <String, int>{};
   final existingIds = <String, Set<String>>{};
   for (final plan in existing) {
@@ -255,6 +264,8 @@ WeekPlanSuggestion suggestWeekPlan({
     final kcal = _loggedKcal(recipe, plan.servings);
     if (kcal != null) {
       existingKcal.update(plan.day, (n) => n + kcal, ifAbsent: () => kcal);
+    } else {
+      unknownKcalCount.update(plan.day, (n) => n + 1, ifAbsent: () => 1);
     }
   }
 
@@ -301,6 +312,7 @@ WeekPlanSuggestion suggestWeekPlan({
     poolSizes: {for (final e in pools.entries) e.key: e.value.length},
     dailyKcalGoal: goal,
     existingKcal: existingKcal,
+    unknownKcalCount: unknownKcalCount,
     existingCount: existingCount,
     existingIds: existingIds,
     pools: pools,

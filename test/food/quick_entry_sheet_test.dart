@@ -242,14 +242,14 @@ void main() {
     });
   });
 
-  testWidgets('Bearbeiten: Werte eines Schnell-Eintrags aendern', (
+  testWidgets('Bearbeiten: Neue Gesamtwerte behalten die Portionszahl', (
     tester,
   ) async {
     await withClock(Clock.fixed(_now), () async {
       MealAnalysisResult? saved;
       final meal = LoggedMeal(
         id: 'meal-1',
-        result: _quick(),
+        result: _quick().withServings(2),
         loggedAt: _now,
         forcedSlot: MealSlot.dinner,
       );
@@ -285,7 +285,7 @@ void main() {
               find.byKey(const ValueKey('edit-meal-summary-figure')),
             )
             .data,
-        '1.150 kcal · 1 Portion',
+        '2.300 kcal · 2 Portionen',
       );
 
       await tester.tap(find.byKey(const ValueKey('edit-meal-quick-values')));
@@ -303,7 +303,7 @@ void main() {
               find.byKey(const ValueKey('edit-meal-summary-figure')),
             )
             .data,
-        '900 kcal · 1 Portion',
+        '900 kcal · 2 Portionen',
       );
       await tester.ensureVisible(
         find.byKey(const ValueKey('edit-meal-save-button')),
@@ -313,9 +313,10 @@ void main() {
 
       expect(saved, isNotNull);
       expect(saved!.caloriesKcal, 900);
+      expect(saved!.withServings(1.5).caloriesKcal, 675);
       expect(saved!.isQuickEntry, isTrue);
       expect(saved!.mealName, 'Pizza Diavola');
-      expect(saved!.protein, '45 g');
+      expect(saved!.protein, '90 g');
     });
   });
 

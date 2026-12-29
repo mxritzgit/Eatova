@@ -525,9 +525,8 @@ class _GoalsScreenState extends State<GoalsScreen> {
     );
     _discardDialogOpen = false;
     if (!mounted || !verwerfen) return;
-    // The dialog is already popped; the page is the top route again.
     // Deliberately without a result: discarded is not saved.
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   /// Text for the current reminder state (D11). Three states, three sentences;
@@ -580,7 +579,7 @@ class _GoalsScreenState extends State<GoalsScreen> {
     });
     if (!mounted) return;
     setState(() => _saving = false);
-    if (saved) Navigator.pop(context, result);
+    if (saved) finishOwnRoute(context, result);
   }
 
   Future<void> _pickSex() async {
@@ -995,7 +994,10 @@ class _GoalsScreenState extends State<GoalsScreen> {
                     icon: AppIcons.restartAlt,
                     tone: SoftPillTone.neutral,
                     expand: true,
-                    onTap: () => setState(() => _energyAdjustment = 0),
+                    onTap: () {
+                      _energyAdjustment = 0;
+                      _recompute();
+                    },
                   ),
                 ),
               ),

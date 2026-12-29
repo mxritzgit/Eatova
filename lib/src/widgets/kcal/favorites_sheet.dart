@@ -130,7 +130,7 @@ class _FavoritesSheetState extends State<FavoritesSheet> {
   }
 
   /// Edits saved in this sheet, by row id: the new result and the key the
-  /// store holds it under now (a rename moves it). Like the unpins, they lie
+  /// store returned for undo. Like the unpins, they lie
   /// over the list the sheet was opened with.
   final Map<String, ({MealAnalysisResult result, String storedId})> _edits =
       {};
@@ -180,7 +180,7 @@ class _FavoritesSheetState extends State<FavoritesSheet> {
       icon: AppIcons.filled(AppIcons.checkCircle),
     );
     setState(() {
-      _expandedItemKey = null;
+      if (_expandedItemKey == itemKey) _expandedItemKey = null;
       _justAddedKeys.add(itemKey);
     });
     _justAddedTimers.remove(itemKey)?.cancel();
@@ -427,7 +427,11 @@ class _FavoritesSheetState extends State<FavoritesSheet> {
       child: MediaQuery.removeViewPadding(
         context: context,
         removeBottom: true,
-        child: SnackHost(child: body),
+        child: SnackHost(
+          measureToast: true,
+          minPinnedHeight: kSheetMinHeight,
+          child: body,
+        ),
       ),
     );
   }
@@ -569,7 +573,9 @@ class _SearchFieldState extends State<_SearchField> {
               textInputAction: TextInputAction.search,
               style: AppType.ui(14, weight: FontWeight.w600, color: t.ink),
               decoration: InputDecoration(
-                hintText: context.l10n.foodFavoritesSearchHint,
+                hintText: narrowWithLargeText(context)
+                    ? context.l10n.foodSearchButtonTooltip
+                    : context.l10n.foodFavoritesSearchHint,
                 hintStyle: AppType.ui(
                   14,
                   weight: FontWeight.w500,

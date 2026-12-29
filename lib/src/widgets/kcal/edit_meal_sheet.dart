@@ -38,7 +38,7 @@ typedef UpdateMealDetails =
 
 /// Store callback for "Bearbeiten" in the favorites: saves [result] into
 /// the favorite [id] without logging it and returns the key it is stored
-/// under afterwards (a rename moves it).
+/// under afterwards for undo.
 typedef UpdateFavorite =
     FutureOr<String> Function(String id, MealAnalysisResult result);
 
@@ -120,69 +120,6 @@ Future<MealEditOutcome?> showEditMealSheet(
   );
 }
 
-/// Intercepts the drag-down dismissal of a modal bottom sheet.
-///
-/// `PopScope` only covers half of it: a barrier tap goes through
-/// `Navigator.maybePop` and asks the pop disposition, but a drag goes
-/// `BottomSheet._handleDragEnd` -> `onClosing` -> `Navigator.pop` and never
-/// does. The only lever from inside the sheet is the gesture arena: a vertical
-/// drag recognizer in the builder child sits below
-/// `_BottomSheetGestureDetector` and wins, the same way a ScrollView swallows
-/// the drag. Scrollable areas sit deeper still and stay unaffected.
-///
-/// With [active] false no recognizer is registered at all, so a clean sheet
-/// drags away as usual.
-class _DiscardDragGuard extends StatefulWidget {
-  const _DiscardDragGuard({
-    required this.active,
-    required this.onDismissAttempt,
-    required this.child,
-  });
-
-  final bool active;
-  final VoidCallback onDismissAttempt;
-  final Widget child;
-
-  @override
-  State<_DiscardDragGuard> createState() => _DiscardDragGuardState();
-}
-
-class _DiscardDragGuardState extends State<_DiscardDragGuard> {
-  /// Minimum downward distance counted as close intent. Small on purpose: the
-  /// guard swallows the gesture either way, this only decides whether the user
-  /// gets an answer.
-  static const double _closeIntentPx = 32;
-
-  /// Fling threshold, mirroring `_kMinFlingVelocity` from bottom_sheet.dart.
-  static const double _flingVelocity = 700;
-
-  double _dy = 0;
-
-  void _onStart(DragStartDetails details) => _dy = 0;
-
-  void _onUpdate(DragUpdateDetails details) => _dy += details.primaryDelta ?? 0;
-
-  void _onEnd(DragEndDetails details) {
-    final velocity = details.primaryVelocity ?? 0;
-    if (_dy > _closeIntentPx || velocity > _flingVelocity) {
-      widget.onDismissAttempt();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.active) return widget.child;
-    return GestureDetector(
-      // Without translucent, gaps between children stay uncovered.
-      behavior: HitTestBehavior.translucent,
-      onVerticalDragStart: _onStart,
-      onVerticalDragUpdate: _onUpdate,
-      onVerticalDragEnd: _onEnd,
-      child: widget.child,
-    );
-  }
-}
-
 class EditMealSheet extends StatefulWidget {
   const EditMealSheet({
     super.key,
@@ -242,7 +179,7 @@ class _EditMealSheetState extends State<EditMealSheet> {
     if (!mounted) return;
 
     final applied = mealPortionAdjustment(_result, adjustment);
-    if (applied == null) return;
+    if (applied == null || !checkMealCalories(context, applied.result)) return;
     setState(() => _result = _servingsBase = applied.result);
   }
 
@@ -358,9 +295,10 @@ class _EditMealSheetState extends State<EditMealSheet> {
     if (!mounted) return;
     setState(() => _saving = false);
     if (!saved) return;
-    Navigator.of(
+    finishOwnRoute(
       context,
-    ).pop(updated == null ? null : MealEditOutcome.saved(updated!));
+      updated == null ? null : MealEditOutcome.saved(updated!),
+    );
   }
 
   /// "Copy to…": copies the SAVED meal, so it is only offered on a clean
@@ -376,7 +314,7 @@ class _EditMealSheetState extends State<EditMealSheet> {
       },
     );
     if (!mounted || copied != true) return;
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   Future<void> _delete() async {
@@ -388,12 +326,12 @@ class _EditMealSheetState extends State<EditMealSheet> {
     if (!mounted) return;
     setState(() => _saving = false);
     if (!saved) return;
-    Navigator.of(context).pop(const MealEditOutcome.deleted());
+    finishOwnRoute(context, const MealEditOutcome.deleted());
   }
 
   /// Runs for every intercepted dismiss attempt: barrier tap, system back and
   /// the close button arrive via [PopScope], dragging via
-  /// [_DiscardDragGuard]. Repeat attempts do not stack dialogs.
+  /// [SheetDismissGuard]. Repeat attempts do not stack dialogs.
   bool _discardDialogOpen = false;
 
   Future<void> _askDiscard() async {
@@ -406,9 +344,7 @@ class _EditMealSheetState extends State<EditMealSheet> {
     );
     _discardDialogOpen = false;
     if (!mounted || !verwerfen) return;
-    // The dialog is already popped, so the sheet is the top route again.
-    // Deliberately without a result: discarded is not saved.
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   @override
@@ -430,7 +366,7 @@ class _EditMealSheetState extends State<EditMealSheet> {
         if (didPop) return;
         _askDiscard();
       },
-      child: _DiscardDragGuard(
+      child: SheetDismissGuard(
         active: _dirty,
         onDismissAttempt: _askDiscard,
         child: _buildSheet(mediaQuery, maxHeight),

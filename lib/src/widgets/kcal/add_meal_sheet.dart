@@ -402,7 +402,7 @@ class AddMealSheet extends StatefulWidget {
 
 /// Deliberately WITHOUT a discard guard (D5) — checked, not forgotten.
 ///
-/// The criterion for `PopScope` + `_DiscardDragGuard` is authored content that
+/// The criterion for `PopScope` + `SheetDismissGuard` is authored content that
 /// cost effort, not "holds a TextEditingController". This sheet holds a search
 /// term and which card is expanded: a query, not input, restored in seconds.
 /// Searching is the sheet's purpose, so the dialog would fire on nearly every
@@ -411,18 +411,16 @@ class _AddMealSheetState extends State<AddMealSheet> {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
-  /// The block under the "already added" list: favorites or search hits.
+  /// The favorites and recents below the "already added" list.
   final GlobalKey _belowAddedKey = GlobalKey(debugLabel: 'below-added');
   final GlobalKey<_SearchBarState> _searchBarKey = GlobalKey<_SearchBarState>(
     debugLabel: 'search-bar',
   );
+  final _minimumHintKey = GlobalKey<TooltipState>();
   Timer? _productSearchDebounce;
   int _productSearchRequestId = 0;
   final Map<String, List<ProductSearchResult>> _productSearchCache =
       <String, List<ProductSearchResult>>{};
-  // Session cache of empty searches: a term that came back empty (without
-  // error) answers "nothing found" instantly, without hitting the services.
-  final Set<String> _emptyQueryCache = <String>{};
   List<ProductSearchResult> _productSuggestions = const <ProductSearchResult>[];
   bool _isSearchingProducts = false;
   String? _productSearchMessage;
@@ -694,11 +692,11 @@ class _AddMealSheetState extends State<AddMealSheet> {
   /// "already added" and the slot total change on the spot instead of on the
   /// next open. Also bumps the favorite's recency like the store does.
   Future<String> _logAndMirror(MealAnalysisResult result, MealSlot slot) async {
+    final before = widget.existingMeals;
     final id = await widget.onAdd(result, slot);
-    if (!mounted) return id;
-    // The store publishes before its delivery attempt returns the id, so the
-    // re-seed may already hold this row; a second copy doubled the row and
-    // the slot total.
+    // The store publishes before delivery returns the id. Its new list
+    // wins even if the user already removed or moved that row again.
+    if (!mounted || !identical(widget.existingMeals, before)) return id;
     if (!widget.existingMeals.any((m) => m.id == id)) {
       final day = widget.foodDate;
       final mirrored = LoggedMeal(
@@ -768,6 +766,8 @@ class _AddMealSheetState extends State<AddMealSheet> {
     bool explicit = true,
   }) async {
     _productSearchDebounce?.cancel();
+    // Keyboard submit bypasses the disabled search button.
+    if (_isSearchingProducts) return;
     final query = (queryOverride ?? _searchController.text).trim();
     if (query.length < _searchMinChars) {
       setState(() {
@@ -778,6 +778,11 @@ class _AddMealSheetState extends State<AddMealSheet> {
         _searchGaveUp = false;
         _searchFailure = null;
       });
+      if (query.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _minimumHintKey.currentState?.ensureTooltipVisible();
+        });
+      }
       return;
     }
     if (explicit) {
@@ -802,18 +807,15 @@ class _AddMealSheetState extends State<AddMealSheet> {
       });
       return;
     }
-    // Known empty search: answer immediately, no retry cycle.
-    if (_emptyQueryCache.contains(cacheKey)) {
-      _productSearchRequestId++;
-      _searchSlowTimer?.cancel();
+    // The catalog's cooldown applies to submit and auto-search too.
+    // Cached results above and local foods remain available.
+    if (_retryCoolingDown) {
       setState(() {
         _productSuggestions = const <ProductSearchResult>[];
-        _isSearchingProducts = false;
-        _searchIsSlow = false;
-        _productSearchMessage = context.l10n.foodSearchNoResultsHint;
-        _searchCameUpEmpty = true;
+        _productSearchMessage = context.l10n.searchRateLimited;
+        _searchCameUpEmpty = false;
         _searchGaveUp = false;
-        _searchFailure = null;
+        _searchFailure = _SearchFailure.throttled;
       });
       return;
     }
@@ -837,6 +839,9 @@ class _AddMealSheetState extends State<AddMealSheet> {
           query != _searchController.text.trim()) {
         return;
       }
+      // Only a current answer can populate the session cache, including
+      // a confirmed empty list. A cancelled request may still finish.
+      _productSearchCache[cacheKey] = suggestions;
       _searchSlowTimer?.cancel();
       setState(() {
         _productSuggestions = suggestions;
@@ -948,7 +953,6 @@ class _AddMealSheetState extends State<AddMealSheet> {
     int requestId,
   ) async {
     Object? lastError;
-    final cacheKey = _normalizeQuery(query);
     // THE ceiling (P10-02): attempts, retry pauses and every leg inside them
     // race against this one budget, so the cycle ends after
     // [_productSearchCycleBudget] no matter how many stages still wanted a
@@ -961,19 +965,10 @@ class _AddMealSheetState extends State<AddMealSheet> {
     try {
       for (var attempt = 0; attempt < _productSearchMaxAttempts; attempt++) {
         try {
-          final suggestions = await deadline.guard(
+          // A successful empty answer is final too.
+          return await deadline.guard(
             widget.productService.searchProducts(query),
           );
-          // A successful answer is authoritative, the empty one included:
-          // empty is information, not an error. Retrying it would fan one
-          // search out over mirror + OFF-de + OFF-world three times over.
-          // Retries stay where they belong: real errors.
-          if (suggestions.isEmpty) {
-            _emptyQueryCache.add(cacheKey);
-          } else {
-            _productSearchCache[cacheKey] = suggestions;
-          }
-          return suggestions;
         } catch (error) {
           lastError = error;
         }
@@ -983,6 +978,7 @@ class _AddMealSheetState extends State<AddMealSheet> {
         // it. An expired budget bails for the same reason — the next attempt
         // would only be cut off again.
         if (isLastAttempt ||
+            !mounted ||
             deadline.isExpired ||
             _istDrosselung(lastError) ||
             requestId != _productSearchRequestId) {
@@ -992,6 +988,7 @@ class _AddMealSheetState extends State<AddMealSheet> {
         // the budget plus 600 ms per retry.
         try {
           await deadline.guard(Future<void>.delayed(_productSearchRetryDelay));
+          if (!mounted || requestId != _productSearchRequestId) break;
         } on TimeoutException catch (error) {
           lastError = error;
           break;
@@ -1249,12 +1246,15 @@ class _AddMealSheetState extends State<AddMealSheet> {
 
     if (!_savingItems.add(itemKey)) return;
     final rowsTop = _belowAddedTop();
+    final requestId = _productSearchRequestId;
     final slot = _selectedSlot;
+    late final String id;
     final saved = await tryPersistChange(context, () async {
-      await _logAndMirror(result, slot);
+      id = await _logAndMirror(result, slot);
     });
     _savingItems.remove(itemKey);
-    if (!saved || !mounted) return;
+    // A late success toast would also cover the undo for a deletion.
+    if (!saved || !mounted || !_existing.any((meal) => meal.id == id)) return;
     {
       final l10n = context.l10n;
       showAppSnack(
@@ -1263,11 +1263,15 @@ class _AddMealSheetState extends State<AddMealSheet> {
         icon: AppIcons.filled(AppIcons.checkCircle),
       );
     }
+    final stillHere =
+        requestId == _productSearchRequestId &&
+        slot == _selectedSlot &&
+        (_expandedItemKey == null || _expandedItemKey == itemKey);
     setState(() {
-      _expandedItemKey = null;
+      if (stillHere) _expandedItemKey = null;
       _justAddedKeys.add(itemKey);
     });
-    _keepRowsInPlace(rowsTop);
+    if (stillHere) _keepRowsInPlace(rowsTop);
     _justAddedTimers.remove(itemKey)?.cancel();
     _justAddedTimers[itemKey] = Timer(_justAddedFadeDelay, () {
       _justAddedTimers.remove(itemKey);
@@ -1304,6 +1308,7 @@ class _AddMealSheetState extends State<AddMealSheet> {
       });
     }
     _renderedSearchActive = searchActive;
+    final slotMeals = _slotMeals;
 
     // Keep close/search reachable above the keyboard. Everything else can
     // scroll, including entry choices and the slot picker at large text sizes.
@@ -1320,9 +1325,15 @@ class _AddMealSheetState extends State<AddMealSheet> {
         ),
         _SearchBar(
           key: _searchBarKey,
+          minimumHintKey:
+              _productSearchMessage == context.l10n.foodSearchMinCharsHint &&
+                  _searchController.text.trim().isNotEmpty
+              ? _minimumHintKey
+              : null,
           controller: _searchController,
           autofocus: widget.searchMode,
-          isSearching: _isSearchingProducts,
+          isSearching: _isSearchingProducts ||
+              (_searchFailure == _SearchFailure.throttled && _retryCoolingDown),
           onChanged: _scheduleProductSearch,
           onSubmitted: (_) => _searchProducts(),
           onSearchPressed: _searchProducts,
@@ -1360,7 +1371,13 @@ class _AddMealSheetState extends State<AddMealSheet> {
                   // Standing entry point for manual entry while no search is
                   // active; after that the contextual CTA under "nothing
                   // found" takes over (_buildSearchResults).
-                  if (!searchActive) ...[
+                  // A full slot can fill the viewport on its own. While
+                  // typing, keep the results directly under the slot picker.
+                  if (searchActive) ...[
+                    _buildSearchResults(),
+                    if (slotMeals.isNotEmpty)
+                      const SizedBox(height: _kSectionGap),
+                  ] else ...[
                     // Manual entry joins the entry-method card; the search
                     // mode has no method card, so it keeps its own row.
                     if (widget.searchMode)
@@ -1380,9 +1397,9 @@ class _AddMealSheetState extends State<AddMealSheet> {
                     ],
                     const SizedBox(height: _kSectionGap),
                   ],
-                  if (_slotMeals.isNotEmpty) ...[
+                  if (slotMeals.isNotEmpty)
                     ExistingMealsList(
-                      meals: _slotMeals,
+                      meals: slotMeals,
                       slot: _selectedSlot,
                       onRemove: widget.onRemoveMeal == null
                           ? null
@@ -1394,22 +1411,20 @@ class _AddMealSheetState extends State<AddMealSheet> {
                           ? null
                           : _editExisting,
                     ),
-                    const SizedBox(height: _kSectionGap),
+                  if (!searchActive) ...[
+                    if (slotMeals.isNotEmpty)
+                      const SizedBox(height: _kSectionGap),
+                    KeyedSubtree(
+                      key: _belowAddedKey,
+                      child: maybeAnimatedSize(
+                        context,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeInOut,
+                        alignment: Alignment.topCenter,
+                        child: _buildFavorites(),
+                      ),
+                    ),
                   ],
-                  KeyedSubtree(
-                    key: _belowAddedKey,
-                    child: searchActive
-                        ? _buildSearchResults()
-                        // Removing a favorite collapses the list smoothly
-                        // instead of jumping.
-                        : maybeAnimatedSize(
-                            context,
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeInOut,
-                            alignment: Alignment.topCenter,
-                            child: _buildFavorites(),
-                          ),
-                  ),
                 ],
               ),
             ),
@@ -1440,7 +1455,11 @@ class _AddMealSheetState extends State<AddMealSheet> {
           ),
         ),
         foregroundDecoration: sheetEdgeDecoration(t),
-        child: SnackHost(measureToast: true, child: body),
+        child: SnackHost(
+          measureToast: true,
+          minPinnedHeight: kSheetMinHeight,
+          child: body,
+        ),
       ),
     );
   }
@@ -1567,8 +1586,6 @@ class _AddMealSheetState extends State<AddMealSheet> {
             ? AppIcons.searchOff
             : _searchGaveUp
             ? AppIcons.hourglassEmpty
-            : message == l10n.foodSearchMinCharsHint
-            ? AppIcons.keyboard
             : AppIcons.cloudOff,
         text: message,
         actions: [
@@ -1650,8 +1667,6 @@ class _AddMealSheetState extends State<AddMealSheet> {
     );
   }
 
-  // Pinned favorites first (by recency, see favorites_view.dart), then auto
-  // recents in store order — one list, split by the pinned flag.
   /// Top of [_belowAddedKey] on screen, or null before the first layout.
   double? _belowAddedTop() {
     final box = _belowAddedKey.currentContext?.findRenderObject();
@@ -1689,9 +1704,6 @@ class _AddMealSheetState extends State<AddMealSheet> {
   /// Favorites and recents: one row opens the favorites menu (all pinned
   /// favorites, search, sorting, one-tap add); the auto recents follow.
   Widget _buildFavorites() {
-    if (_favorites.isEmpty) {
-      return const _EmptyState();
-    }
     // Owner decision 2026-10-03: no inline top 3 any more; one row leads to
     // the favorites menu, which holds all of them.
     final pinnedCount = _pinned.length;
@@ -1719,6 +1731,7 @@ class _AddMealSheetState extends State<AddMealSheet> {
               _SectionLabel(text, trailing: trailing),
           itemBuilder: _ownFoodItem,
           gap: _kSectionGap,
+          empty: _favorites.isEmpty ? const _EmptyState() : null,
         ),
         if (pinnedCount > 0) ...[
           _FavoritesEntryRow(count: pinnedCount, onTap: _openFavoritesSheet),
@@ -1837,8 +1850,7 @@ class _AddMealSheetState extends State<AddMealSheet> {
 
   /// Opens the favorites sheet on top of this one. Adds go through
   /// [_logAndMirror] with the slot chosen here; the tile check lives in the
-  /// favorites sheet itself. The rebuild after closing refreshes count and
-  /// top 3 after unpins and after adds.
+  /// favorites sheet itself. Refresh the count after unpins and adds.
   Future<void> _openFavoritesSheet() async {
     final searchInstead = await showFavoritesSheet(
       context,
@@ -2108,6 +2120,7 @@ class _RenderTopFade extends RenderProxyBox {
 class _SearchBar extends StatefulWidget {
   const _SearchBar({
     super.key,
+    this.minimumHintKey,
     required this.controller,
     required this.autofocus,
     required this.onClear,
@@ -2118,6 +2131,7 @@ class _SearchBar extends StatefulWidget {
   });
 
   final TextEditingController controller;
+  final GlobalKey<TooltipState>? minimumHintKey;
   final bool autofocus;
   final VoidCallback onClear;
   final bool isSearching;
@@ -2154,6 +2168,11 @@ class _SearchBarState extends State<_SearchBar> {
   Widget build(BuildContext context) {
     final t = context.t;
     final l10n = context.l10n;
+    final glyph = FoodGlyphIcon(
+      FoodGlyph.search,
+      size: scaledWidth(context, 20),
+      color: _focus.hasFocus ? t.accentText : t.ink2,
+    );
     return Padding(
       key: const ValueKey('kcal-product-search-card'),
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
@@ -2168,12 +2187,17 @@ class _SearchBarState extends State<_SearchBar> {
         padding: const EdgeInsets.only(left: 18, right: 5),
         child: Row(
           children: [
-            FoodGlyphIcon(
-              FoodGlyph.search,
-              // Grows with the query text instead of shrinking beside it.
-              size: scaledWidth(context, 20),
-              color: _focus.hasFocus ? t.accentText : t.ink2,
-            ),
+            // An explicit one-letter search keeps the list in place. The
+            // next edit clears the message and removes its overlay too.
+            if (widget.minimumHintKey case final hintKey?)
+              Tooltip(
+                key: hintKey,
+                message: l10n.foodSearchMinCharsHint,
+                triggerMode: TooltipTriggerMode.manual,
+                child: glyph,
+              )
+            else
+              glyph,
             const SizedBox(width: 12),
             Expanded(
               child: Semantics(
@@ -2193,7 +2217,9 @@ class _SearchBarState extends State<_SearchBar> {
                   textInputAction: TextInputAction.search,
                   style: AppType.ui(16, weight: FontWeight.w600, color: t.ink),
                   decoration: InputDecoration(
-                    hintText: l10n.foodSearchInputHint,
+                    hintText: narrowWithLargeText(context)
+                        ? l10n.foodSearchButtonTooltip
+                        : l10n.foodSearchInputHint,
                     hintStyle: AppType.ui(16, color: t.ink2),
                     isCollapsed: true,
                     border: InputBorder.none,

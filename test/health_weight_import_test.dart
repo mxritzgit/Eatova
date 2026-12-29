@@ -263,6 +263,54 @@ void main() {
     },
   ));
 
+  test('after a long break a second read picks up the rest of a full batch',
+      () => withClock(Clock.fixed(_now), () async {
+    final health = _Scale()
+      ..samples = [
+        for (var days = 60; days >= 0; days--)
+          WeightSample(kg: 80, measuredAt: _now.subtract(Duration(days: days))),
+      ];
+    final a = setup(
+      kv: InMemoryKeyValueStore(_account(android: false)),
+      health: health,
+    );
+    await a.cache.writeHealthWeightImport({
+      'mode': 'auto',
+      'since': _now.subtract(const Duration(days: 61)).toUtc().toIso8601String(),
+    });
+    a.server.profileRow = serverProfileRow(testProfile());
+    await bootUntilIdle(a.store);
+    a.server.offline = true;
+
+    await a.store.refreshHealthSteps();
+    expect(_log(a.store), hasLength(60));
+    await a.store.refreshHealthSteps();
+    expect(_log(a.store), [
+      for (final sample in health.samples) (sample.kg, sample.measuredAt),
+    ]);
+  }));
+
+  test('a manual weigh-in still saving when the scale answers wins',
+      () => withClock(Clock.fixed(_now), () async {
+    final health = _Scale()
+      ..samples = [WeightSample(kg: 79.6, measuredAt: _at(21, 7))];
+    final kv = _WeightCommitStore(_account(android: false, mode: 'auto'));
+    final a = setup(kv: kv, health: health);
+    a.server.profileRow = serverProfileRow(testProfile());
+    await bootUntilIdle(a.store);
+
+    final gate = kv.heldCommit = Completer<void>();
+    final attempts = kv.weightCommitAttempts;
+    final manual = a.store.logWeight(79.6, at: _at(21, 7, 5));
+    await pumpUntil(() => kv.weightCommitAttempts > attempts);
+    final refresh = a.store.refreshHealthSteps();
+    await settle();
+    gate.complete();
+    await Future.wait([manual, refresh]);
+
+    expect(_log(a.store), [(79.6, _at(21, 7, 5))]);
+  }));
+
   test('a failed commit consumes nothing; concurrent reads import once',
       () => withClock(Clock.fixed(_now), () async {
     final health = _Scale()

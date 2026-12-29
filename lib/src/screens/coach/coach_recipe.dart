@@ -528,8 +528,10 @@ enum _CoachCommand {
   };
 
   /// Whether the menu offers this command for a started [draft] ("/l").
-  bool offeredFor(String draft) =>
-      token.startsWith(draft.trimLeft().toLowerCase());
+  bool offeredFor(String draft) {
+    final prefix = draft.trimLeft().toLowerCase();
+    return prefix.isNotEmpty && token.startsWith(prefix);
+  }
 }
 
 /// Command menu above the composer: appears once the draft looks like a

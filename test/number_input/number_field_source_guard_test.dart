@@ -12,10 +12,10 @@ import 'package:flutter_test/flutter_test.dart';
 //
 // A new numeric field that brings either pattern back turns this red.
 
-/// Digit codes, not quantities: sign-in / account codes and barcodes.
+/// Only sign-in and account codes. Barcodes must reject invalid characters
+/// instead of silently turning a paste into a different product code.
 const Set<String> _codeFelder = <String>{
   'lib/src/screens/auth_code_screen.dart',
-  'lib/src/screens/barcode_scanner_sheet.dart',
   'lib/src/screens/settings/account_change_sheets.dart',
 };
 

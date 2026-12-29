@@ -156,8 +156,12 @@ void main() {
     final svc = CoachChatService(client, 'user-a');
 
     Object? failure;
+    svc.serverDailyLimit = 20;
     try {
-      await svc.send('Frage', sessionId: 's1');
+      await withClock(
+        Clock.fixed(nextUtcMidnight(kPlanDay)),
+        () => svc.send('Frage', sessionId: 's1'),
+      );
     } catch (e) {
       failure = e;
     }
@@ -167,12 +171,36 @@ void main() {
     expect(hit?.limit, 2);
     expect(hit?.premiumLimit, 20);
     expect(hit?.resetAt, DateTime.utc(2026, 10, 26));
+    expect(svc.serverDailyLimit, 20, reason: 'the old day already ended');
 
     fall = 'recipe';
     final rezept = await svc.requestRecipe('Bowl', sessionId: 's1', locale: 'de');
     expect(rezept.imageLocked, isTrue);
     expect(rezept.proposal?.imageBytes, isNull);
   });
+
+  test(
+    'a late 429 leaves today open and the unsent question retryable',
+    () => withClock(Clock.fixed(nextUtcMidnight(kPlanDay)), () async {
+      final today = planOf(PlanTier.free, day: clock.now(), coachUsed: 1);
+      final plan = await subscriptionController(
+        log: FakeSubscriptionLog(plan: today),
+      );
+      addTearDown(plan.dispose);
+      final coach = CoachChatController(
+        service: _Coach(_quota429(PlanTier.free, 2, premiumLimit: 20)),
+        subscription: plan,
+      );
+      addTearDown(coach.dispose);
+      await coach.bootstrap();
+      await coach.send('Frage');
+      expect(coach.failedSend?.text, 'Frage');
+      expect(coach.quota?.remaining, 1);
+      expect(coach.canInteract, isTrue);
+      expect(coach.error, isNull);
+      expect(plan.takeUpsell(PlanFeature.coach), isTrue);
+    }),
+  );
 
   test(
     'Free am Limit: der Hinweis nennt Premium einmal am Tag, danach nur das '

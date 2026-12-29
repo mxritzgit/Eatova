@@ -16,12 +16,6 @@ import '../../theme/app_tokens.dart';
 // decorative to screen readers; a step reads "Step 2 of 5. <text>".
 // ---------------------------------------------------------------------------
 
-/// Marker of a [BulletList] item.
-enum BulletMarker {
-  /// A 6 px dot in the accent, centred on the item's first line.
-  dot,
-}
-
 /// One entry of [BulletList.icons]: a glyph in a meaning colour beside its
 /// text (`success` kept, `accentText` waiting, `danger` lost, `ink2`
 /// unknown).
@@ -48,7 +42,6 @@ class BulletList extends StatelessWidget {
   const BulletList({
     super.key,
     required List<String> this.items,
-    this.marker = BulletMarker.dot,
     this.style,
     this.gap = 6,
     this.markerColor,
@@ -62,12 +55,10 @@ class BulletList extends StatelessWidget {
     this.style,
     this.gap = 12,
   }) : items = null,
-       marker = BulletMarker.dot,
        markerColor = null;
 
   final List<String>? items;
   final List<IconBullet>? entries;
-  final BulletMarker marker;
 
   /// The item text; [AppType.body] in `ink` (dots) or `ink2` (icons).
   final TextStyle? style;

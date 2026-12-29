@@ -149,7 +149,7 @@ export type PlayMapFailure =
   | 'malformed'; // unknown state, or an entitling state without an expiry
 
 export type PlayMapResult =
-  | { ok: true; row: PlaySubscriptionRow }
+  | { ok: true; row: PlaySubscriptionRow; latestSuccessfulOrderId: string | null }
   | { ok: false; reason: PlayMapFailure };
 
 export interface PlayMapOptions {
@@ -215,8 +215,10 @@ export function mapPlayPurchase(purchase: unknown, options: PlayMapOptions): Pla
   const offer = chosen.offerDetails;
   const autoRenewingPlan = chosen.autoRenewingPlan;
   const acknowledgementState = purchase.acknowledgementState;
+  const latestSuccessfulOrderId = boundedText(chosen.latestSuccessfulOrderId, TEXT_FIELD_MAX_LENGTH);
   return {
     ok: true,
+    latestSuccessfulOrderId,
     row: {
       platform: 'google',
       productId: chosen.productId as string,
@@ -236,8 +238,7 @@ export function mapPlayPurchase(purchase: unknown, options: PlayMapOptions): Pla
       needsAcknowledge: acknowledgementState === 'ACKNOWLEDGEMENT_STATE_PENDING' &&
         (state === 'active' || state === 'grace'),
       linkedStoreKey: isPlayPurchaseToken(purchase.linkedPurchaseToken) ? purchase.linkedPurchaseToken : null,
-      lastTransactionId: boundedText(chosen.latestSuccessfulOrderId, TEXT_FIELD_MAX_LENGTH) ??
-        boundedText(purchase.latestOrderId, TEXT_FIELD_MAX_LENGTH),
+      lastTransactionId: latestSuccessfulOrderId ?? boundedText(purchase.latestOrderId, TEXT_FIELD_MAX_LENGTH),
       obfuscatedAccountId,
     },
   };

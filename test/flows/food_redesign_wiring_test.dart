@@ -183,9 +183,10 @@ List<int?> _barFlex(WidgetTester tester) => [
         ? null
         : tester
               .widget<Expanded>(
-                find.ancestor(
-                  of: _key('food-macro-bar-$macro'),
-                  matching: find.byType(Expanded),
+                find.byWidgetPredicate(
+                  (w) =>
+                      w is Expanded &&
+                      w.child.key == ValueKey('food-macro-bar-$macro'),
                 ),
               )
               .flex,

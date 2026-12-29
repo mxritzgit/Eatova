@@ -49,12 +49,20 @@ Future<bool> ensureAiConsent(BuildContext context) async {
   } on TimeoutException {
     // The sheet is the safe answer to an unknown state.
   }
-  if (!context.mounted) return false;
+  if (!context.mounted ||
+      !identical(AiTrustScope.maybeOf(context)?.controller, controller)) {
+    return false;
+  }
   if (controller.allowsAi) return true;
   if (!controller.canRecord) return false;
-  return controller.promptOnce(
+  final granted = await controller.promptOnce(
     () => showAiConsentSheet(context, controller: controller),
   );
+  // The root Navigator can outlive the account that opened the sheet.
+  return granted &&
+      context.mounted &&
+      identical(AiTrustScope.maybeOf(context)?.controller, controller) &&
+      controller.allowsAi;
 }
 
 /// Opens the consent sheet; true once the server logged the grant.

@@ -49,8 +49,8 @@ final class RecipePick {
   /// 1 for suggestions; the planned portion for [RecipePickSource.planned].
   final double servings;
 
-  /// kcal and protein of [servings] exactly as logging would record them;
-  /// null only for a planned recipe whose nutrition is not loggable yet.
+  /// kcal and protein of [servings] exactly as logging would record them.
+  /// A weighed recipe may have known energy and unknown protein.
   final int? kcal;
   final int? proteinG;
 
@@ -155,7 +155,7 @@ RecipePick? pickRecipeForSlot({
       source: RecipePickSource.planned,
       servings: plan.servings,
       kcal: portion?.kcal,
-      proteinG: portion?.proteinG.round(),
+      proteinG: portion?.proteinG?.round(),
       remainingKcalBefore: remainingKcal,
       plannedMeal: plan,
     );
@@ -183,8 +183,10 @@ RecipePick? pickRecipeForSlot({
   }
   if (candidates.isEmpty) return null;
   candidates.sort(_Candidate.compare);
-  final floor = candidates.first.proteinG * (1 - pickProteinTolerance);
-  final nearEqual = candidates.takeWhile((c) => c.proteinG >= floor).toList();
+  final floor = candidates.first.rankingProtein * (1 - pickProteinTolerance);
+  final nearEqual = candidates
+      .takeWhile((c) => c.rankingProtein >= floor)
+      .toList();
   final chosen = nearEqual[_calendarDay(day) % nearEqual.length];
   return RecipePick(
     recipe: chosen.recipe,
@@ -192,7 +194,7 @@ RecipePick? pickRecipeForSlot({
     source: RecipePickSource.suggested,
     servings: 1,
     kcal: chosen.kcal,
-    proteinG: chosen.proteinG.round(),
+    proteinG: chosen.proteinG?.round(),
     remainingKcalBefore: remainingKcal,
   );
 }
@@ -217,11 +219,15 @@ final class _Candidate {
 
   final FitnessRecipe recipe;
   final int kcal;
-  final double proteinG;
+  final double? proteinG;
+
+  // Missing values contribute nothing to ranking, but stay unknown on cards.
+  double get rankingProtein => proteinG ?? 0;
 
   /// Most protein first, then fewer kcal, then slug ascending.
   static int compare(_Candidate a, _Candidate b) {
-    if (a.proteinG != b.proteinG) return b.proteinG.compareTo(a.proteinG);
+    final proteinOrder = b.rankingProtein.compareTo(a.rankingProtein);
+    if (proteinOrder != 0) return proteinOrder;
     if (a.kcal != b.kcal) return a.kcal.compareTo(b.kcal);
     return a.recipe.slug.compareTo(b.recipe.slug);
   }
@@ -229,7 +235,7 @@ final class _Candidate {
 
 /// What logging [servings] of [recipe] would record, or null when the recipe
 /// cannot be logged (pending or out-of-range nutrition).
-({int kcal, double proteinG, String nameKey})? _loggedPortion(
+({int kcal, double? proteinG, String nameKey})? _loggedPortion(
   FitnessRecipe recipe,
   double servings,
 ) {
@@ -238,7 +244,9 @@ final class _Candidate {
     return (
       kcal: result.caloriesKcal,
       // Parsed like the diary parses a logged meal (MacroProgress.add).
-      proteinG: MacroProgress.empty.add(result).proteinG,
+      proteinG: result.protein == '-'
+          ? null
+          : MacroProgress.empty.add(result).proteinG,
       nameKey: _nameKey(result.mealName),
     );
   } on FormatException {

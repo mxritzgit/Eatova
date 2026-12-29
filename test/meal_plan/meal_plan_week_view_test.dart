@@ -73,6 +73,29 @@ void main() {
   setUp(() => WidgetController.hitTestWarningShouldBeFatal = true);
   tearDown(() => WidgetController.hitTestWarningShouldBeFatal = false);
 
+  testWidgets('a narrow week strip fits all four meal markers', (tester) async {
+    await withClock(Clock.fixed(_today), () async {
+      final store = _store();
+      await store.savePlannedMeals([
+        for (final slot in MealSlot.values)
+          PlannedMeal.create(
+            recipe: recipeCatalogEn.first,
+            day: _today,
+            slot: slot,
+          ),
+      ]);
+      await pumpLocalized(
+        tester,
+        MealPlanScreen(store: store),
+        surfaceSize: const Size(320, 568),
+        textScale: 2,
+        settle: true,
+      );
+      expect(_key('meal-plan-strip-2026-09-07'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   testWidgets('the week strip jumps to the tapped day and marks today', (
     tester,
   ) async {
@@ -386,6 +409,36 @@ void main() {
       }
       expect(store.loggedMeals, isEmpty);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('a recipe opened before an account switch cannot start timers', (
+    tester,
+  ) async {
+    await withClock(Clock.fixed(_today), () async {
+      final owner = ValueNotifier(_store());
+      addTearDown(owner.dispose);
+      final plan = PlannedMeal.create(
+        recipe: recipeCatalogEn.first,
+        day: _today,
+        slot: MealSlot.lunch,
+      );
+      await owner.value.savePlannedMeal(plan);
+      await pumpLocalized(
+        tester,
+        ValueListenableBuilder(
+          valueListenable: owner,
+          builder: (_, store, _) => MealPlanScreen(store: store),
+        ),
+        surfaceSize: const Size(393, 852),
+        settle: true,
+      );
+      await _tap(tester, _key('meal-plan-open-${plan.id}'));
+      owner.value = _store();
+      await tester.pumpAndSettle();
+      await _tap(tester, _key('recipe-detail-cook'));
+      expect(_key('cooking-pages'), findsNothing);
+      expect(find.byType(RecipeDetailScreen), findsOneWidget);
     });
   });
 

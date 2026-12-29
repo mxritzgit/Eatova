@@ -292,13 +292,15 @@ void main() {
   });
 
   group('FilterChipPill', () {
-    testWidgets('Tap ruft onTap', (tester) async {
+    testWidgets('Kleiner Filter hat ein eigenes zugängliches Tippziel', (tester) async {
       var taps = 0;
       await tester.pumpWidget(
         designHarness(
           Align(
             child: FilterChipPill(
               label: 'Fruehstueck',
+              semanticLabel: 'Mahlzeit Frühstück',
+              size: FilterChipSize.sm,
               selected: false,
               onTap: () => taps++,
             ),
@@ -306,7 +308,13 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(FilterChipPill));
+      final chip = find.byType(FilterChipPill);
+      expect(tester.getSize(chip).height, greaterThanOrEqualTo(44));
+      expect(
+        tester.getSemantics(chip),
+        isSemantics(label: 'Mahlzeit Frühstück', isButton: true, hasTapAction: true),
+      );
+      await tester.tap(chip);
       expect(taps, 1);
     });
 

@@ -217,6 +217,7 @@ void main() {
   testWidgets('pending login locks fields and actions until failure returns', (
     tester,
   ) async {
+    pinIphone14Pro(tester, keyboard: true);
     final repository = await _pump(tester);
     final pending = Completer<void>();
     repository.pending = pending;
@@ -224,7 +225,7 @@ void main() {
     final submit = tester
         .widget<AuthPrimaryButton>(find.byType(AuthPrimaryButton))
         .onTap;
-    submit();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
     submit();
     await tester.pump();
     expect(repository.signIns, hasLength(1));
@@ -255,7 +256,10 @@ void main() {
       const AuthException('Invalid credentials', code: 'invalid_credentials'),
     );
     await tester.pumpAndSettle();
-    expect(find.text(deL10n.authErrorInvalidCredentials), findsOneWidget);
+    expect(
+      find.text(deL10n.authErrorInvalidCredentials).hitTestable(),
+      findsOneWidget,
+    );
     for (final field in ['email', 'password']) {
       expect(
         tester
@@ -400,7 +404,35 @@ void main() {
     expect(find.text(deL10n.authErrorPasswordTooShort(8)), findsOneWidget);
   });
 
-  for (final code in ['email_exists', 'user_already_exists']) {
+  testWidgets('signup identifies the field rejected by the server', (
+    tester,
+  ) async {
+    final repository = await _pump(tester);
+    final register = find.byKey(const ValueKey('auth-toggle-register'));
+    await tester.ensureVisible(register);
+    await tester.tap(register);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('auth-name-field')),
+      'Mira',
+    );
+    await _fill(tester, 'long-password');
+    for (final (code, message) in [
+      ('weak_password', deL10n.settingsAccountPasswordWeak),
+      ('email_address_invalid', deL10n.authErrorInvalidEmail),
+    ]) {
+      repository.conflictCode = code;
+      await _submit(tester);
+      expect(find.text(message), findsOneWidget, reason: code);
+      expect(find.byKey(const ValueKey('auth-name-field')), findsOneWidget);
+    }
+  });
+
+  for (final code in [
+    'email_exists',
+    'user_already_exists',
+    'identity_already_exists',
+  ]) {
     testWidgets('typed conflict $code offers the neutral login path', (
       tester,
     ) async {
@@ -430,6 +462,9 @@ void main() {
   testWidgets('Google rejected by the alias hook names the other spelling', (
     tester,
   ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.reset);
     final repository = await _pump(tester);
     // The Before User Created hook's reject as gotrue-dart 2.27.2 throws it.
     repository.oauthError = const AuthApiException(
@@ -441,7 +476,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('auth-google-oauth')));
     await tester.pumpAndSettle();
     expect(repository.oauthCalls, [EatovaOAuthProvider.google]);
-    expect(find.text(deL10n.authErrorOAuthAccountExists), findsOneWidget);
+    expect(
+      find.text(deL10n.authErrorOAuthAccountExists).hitTestable(),
+      findsOneWidget,
+      reason: 'the Google button is above the e-mail form',
+    );
     expect(find.text(deL10n.authErrorGeneric), findsNothing);
   });
 

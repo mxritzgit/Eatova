@@ -16,6 +16,7 @@ import '../../widgets/common/app_snack.dart';
 import '../../widgets/common/decimal_text.dart';
 import '../../widgets/design/design.dart';
 import '../../widgets/kcal/food_date_picker.dart';
+import 'training_actual_fields.dart' show formatTrainingWeightInput;
 
 part 'training_log_fields.dart';
 
@@ -225,7 +226,7 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
   }
 
   static String _weightText(double? kg, AppLocalizations l10n) =>
-      kg == null ? '' : formatDecimalInput(kg, l10n);
+      kg == null ? '' : formatTrainingWeightInput(kg, l10n);
 
   @override
   void dispose() {
@@ -406,11 +407,11 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
           context,
           deliveryHint(l10n.trainingLogSaved, delivery, l10n),
         );
-        Navigator.pop(context, outcome);
+        finishOwnRoute(context, outcome);
       case TrainingLogSaveOutcome.deleted:
         // This ID can never be added again; the sheet has nothing left to do.
         showAppSnack(context, l10n.trainingLogDeleted, tone: SnackTone.warning);
-        Navigator.pop(context, outcome);
+        finishOwnRoute(context, outcome);
       case TrainingLogSaveOutcome.blocked || TrainingLogSaveOutcome.failed:
         setState(() {
           _busy = false;
@@ -439,7 +440,7 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
       confirmKey: const ValueKey('training-log-discard-confirm'),
     );
     _closing = false;
-    if (mounted && discard) Navigator.pop(context);
+    if (mounted && discard) finishOwnRoute(context);
   }
 
   void _setDay(DateTime day) {
@@ -523,13 +524,12 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
   /// Spec A2, as in the player: once an earlier weight differs from its
   /// Last-time prefill, the latest earlier weight carries into a set not
   /// typed by hand; otherwise that set keeps its own prefill.
-  void _plannedWeightChanged(List<_PlannedSet> sets, int index) {
-    sets[index].weightEdited = true;
+  void _refreshPlannedWeights(List<_PlannedSet> sets) {
     var changed = false;
     var carried = '';
-    for (var s = 0; s < sets.length; s++) {
-      final set = sets[s];
-      if (s > index && !set.weightEdited) {
+    for (final set in sets) {
+      if (!set.done) continue;
+      if (!set.weightEdited) {
         final text = changed ? carried : set.prefillText;
         if (set.weight.controller.text != text) {
           set.weight.controller.text = text;
@@ -882,35 +882,102 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
     );
   }
 
-  /// The column captions above set rows; the fields carry their own names.
-  Widget _columns(
-    BuildContext context, {
-    required double lead,
-    required bool reps,
-    required double trailing,
-  }) {
-    final l10n = context.l10n;
-    Widget caption(String text) => Expanded(
-      child: Text(
-        text.toUpperCase(),
-        style: AppType.eyebrow(context.t.ink2),
-      ),
+  /// When the two input columns cannot show a whole weight, put the set
+  /// controls above the fields and repeat the labels within each set.
+  Widget _setTable(List<_LogSetRow> rows, {required bool planned}) {
+    final l = context.l10n;
+    final scaler = MediaQuery.textScalerOf(context);
+    final number = scaler.scale(24);
+    final lead = number + (planned ? 58 : 0);
+    final trailing = planned ? 0.0 : 48.0;
+    final reps = rows.first.reps != null;
+    Widget caption(String text) => ExcludeSemantics(
+      child: Text(text.toUpperCase(), style: AppType.eyebrow(context.t.ink2)),
     );
-    return ExcludeSemantics(
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final space = constraints.maxWidth - lead - trailing;
+        final fieldWidth = reps ? (space - 10) / 2 : space;
+        // Two 15 px capsule insets plus six digits and a decimal separator.
+        final stacked = fieldWidth < 30 + scaler.scale(14) * 4;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: lead),
-            if (reps) ...[
-              caption(l10n.trainingLogReps),
-              const SizedBox(width: 10),
+            if (!stacked) ...[
+              Row(
+                children: [
+                  SizedBox(width: lead),
+                  if (reps) ...[
+                    Expanded(child: caption(l.trainingLogReps)),
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(child: caption(l.trainingLogKg)),
+                  SizedBox(width: trailing),
+                ],
+              ),
+              const SizedBox(height: 6),
             ],
-            caption(l10n.trainingLogKg),
-            SizedBox(width: trailing),
+            for (final (s, row) in rows.indexed)
+              Padding(
+                key: row.key,
+                padding: const EdgeInsets.only(bottom: 8),
+                child: stacked
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: caption(
+                                  l.trainingHistorySetLabel(s + 1),
+                                ),
+                              ),
+                              ?row.action,
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          if (row.reps case final input?) ...[
+                            caption(l.trainingLogReps),
+                            const SizedBox(height: 6),
+                            input,
+                            const SizedBox(height: 8),
+                          ],
+                          caption(l.trainingLogKg),
+                          const SizedBox(height: 6),
+                          row.weight,
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          SizedBox(
+                            width: number,
+                            child: ExcludeSemantics(
+                              child: Text(
+                                '${s + 1}',
+                                style: AppType.ui(
+                                  14,
+                                  color: context.t.ink2,
+                                  weight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (planned) ...[
+                            ?row.action,
+                            const SizedBox(width: 10),
+                          ],
+                          if (row.reps case final input?) ...[
+                            Expanded(child: input),
+                            const SizedBox(width: 10),
+                          ],
+                          Expanded(child: row.weight),
+                          if (!planned) row.action ?? SizedBox(width: trailing),
+                        ],
+                      ),
+              ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1037,14 +1104,10 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
           ),
         ),
       ],
-      _columns(
-        context,
-        lead: _numberWidth(context),
-        reps: !exercise.timed,
-        trailing: 48,
-      ),
-      for (var s = 0; s < exercise.sets.length; s++)
-        _freeSetRow(context, exercise, prefix, s),
+      _setTable([
+        for (var s = 0; s < exercise.sets.length; s++)
+          _freeSetRow(context, exercise, prefix, s),
+      ], planned: false),
       Align(
         alignment: AlignmentDirectional.centerStart,
         child: SoftPillButton(
@@ -1069,21 +1132,7 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
     ]);
   }
 
-  /// Wide enough for "10" at any text size.
-  double _numberWidth(BuildContext context) =>
-      MediaQuery.textScalerOf(context).scale(24);
-
-  Widget _setNumber(BuildContext context, int s) => SizedBox(
-    width: _numberWidth(context),
-    child: ExcludeSemantics(
-      child: Text(
-        '${s + 1}',
-        style: AppType.ui(14, color: context.t.ink2, weight: FontWeight.w700),
-      ),
-    ),
-  );
-
-  Widget _freeSetRow(
+  _LogSetRow _freeSetRow(
     BuildContext context,
     _FreeExercise exercise,
     String exercisePrefix,
@@ -1092,31 +1141,23 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
     final l10n = context.l10n;
     final set = exercise.sets[s];
     final prefix = '$exercisePrefix-set-$s';
-    return Padding(
+    return (
       key: ObjectKey(set),
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        children: [
-          _setNumber(context, s),
-          if (!exercise.timed) ...[
-            Expanded(
-              child: _numberField(
-                set.reps,
-                key: '$prefix-reps',
-                semantic: l10n.trainingLogRepsSemantics(s + 1),
-              ),
+      reps: exercise.timed
+          ? null
+          : _numberField(
+              set.reps,
+              key: '$prefix-reps',
+              semantic: l10n.trainingLogRepsSemantics(s + 1),
             ),
-            const SizedBox(width: 10),
-          ],
-          Expanded(
-            child: _numberField(
-              set.weight,
-              key: '$prefix-weight',
-              semantic: l10n.trainingLogWeightSemantics(s + 1),
-            ),
-          ),
-          if (exercise.sets.length > 1)
-            AppIconButton(
+      weight: _numberField(
+        set.weight,
+        key: '$prefix-weight',
+        semantic: l10n.trainingLogWeightSemantics(s + 1),
+      ),
+      action: exercise.sets.length == 1
+          ? null
+          : AppIconButton(
               key: ValueKey('$prefix-remove'),
               icon: AppIcons.close,
               semanticLabel: l10n.trainingLogRemoveSet(s + 1),
@@ -1128,11 +1169,7 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
                       exercise.sets.removeAt(s).dispose();
                       _changed();
                     },
-            )
-          else
-            const SizedBox(width: 48),
-        ],
-      ),
+            ),
     );
   }
 
@@ -1163,53 +1200,43 @@ class _TrainingLogEditorState extends State<_TrainingLogEditor> {
           ],
         ),
       ),
-      _columns(
-        context,
-        lead: _numberWidth(context) + 58,
-        reps: !timed,
-        trailing: 0,
-      ),
-      for (var s = 0; s < sets.length; s++)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Row(
-            children: [
-              _setNumber(context, s),
-              _DoneToggle(
-                key: ValueKey('training-log-planned-$e-$s-done'),
-                done: sets[s].done,
-                label: l10n.trainingLogSetDone(s + 1),
-                onTap: _busy
-                    ? null
-                    : () {
-                        sets[s].done = !sets[s].done;
-                        _changed();
-                      },
-              ),
-              const SizedBox(width: 10),
-              if (!timed) ...[
-                Expanded(
-                  child: _numberField(
-                    sets[s].reps,
+      _setTable([
+        for (final (s, set) in sets.indexed)
+          (
+            key: ObjectKey(set),
+            action: _DoneToggle(
+              key: ValueKey('training-log-planned-$e-$s-done'),
+              done: set.done,
+              label: l10n.trainingLogSetDone(s + 1),
+              onTap: _busy
+                  ? null
+                  : () {
+                      set.done = !set.done;
+                      _refreshPlannedWeights(sets);
+                    },
+            ),
+            reps: timed
+                ? null
+                : _numberField(
+                    set.reps,
                     key: 'training-log-planned-$e-$s-reps',
                     semantic: l10n.trainingLogRepsSemantics(s + 1),
-                    enabled: sets[s].done,
+                    enabled: set.done,
                   ),
-                ),
-                const SizedBox(width: 10),
-              ],
-              Expanded(
-                child: _numberField(
-                  sets[s].weight,
-                  key: 'training-log-planned-$e-$s-weight',
-                  semantic: l10n.trainingLogWeightSemantics(s + 1),
-                  enabled: sets[s].done,
-                  onChanged: (_) => _plannedWeightChanged(sets, s),
-                ),
-              ),
-            ],
+            weight: _numberField(
+              set.weight,
+              key: 'training-log-planned-$e-$s-weight',
+              semantic: l10n.trainingLogWeightSemantics(s + 1),
+              enabled: set.done,
+              onChanged: (_) {
+                set.weightEdited = true;
+                _refreshPlannedWeights(sets);
+              },
+            ),
           ),
-        ),
+      ], planned: true),
     ]);
   }
 }
+
+typedef _LogSetRow = ({Key key, Widget? reps, Widget weight, Widget? action});

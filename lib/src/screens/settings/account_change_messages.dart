@@ -231,6 +231,9 @@ AuthErrorBefund classifyAuthError(Object error) {
     if (_belegteAdressCodes.contains(code)) {
       return const AuthErrorBefund(AuthErrorKind.emailTaken);
     }
+    if (code == 'email_address_invalid') {
+      return const AuthErrorBefund(AuthErrorKind.emailInvalid);
+    }
     if (code == 'same_password') {
       return const AuthErrorBefund(AuthErrorKind.passwordSameAsOld);
     }

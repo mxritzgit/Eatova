@@ -109,11 +109,21 @@ void main() {
     expect(_dialog, findsNothing);
     expect(find.byKey(const ValueKey('password-change-sheet')), findsOneWidget);
 
+    // A reminder may open a second route while the response is pending.
+    final otherRoute = showDialog<bool>(
+      context: tester.element(find.byType(SettingsScreen)),
+      builder: (_) => const AlertDialog(title: Text('Reminder')),
+    );
+    await tester.pumpAndSettle();
     repo.gate.complete();
     await tester.pumpAndSettle();
 
     expect(repo.passwordUpdates, <String>['NeuesPasswort1']);
     expect(find.byKey(const ValueKey('password-change-sheet')), findsNothing);
+    expect(find.text('Reminder'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(await otherRoute, isNull);
     expect(find.text(deL10n.settingsPasswordChangedSnack), findsOneWidget);
     await tester.pump(const Duration(seconds: 61));
     await tester.pumpAndSettle();

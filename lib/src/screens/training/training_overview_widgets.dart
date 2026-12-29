@@ -11,10 +11,13 @@ import '../../models/training_insights.dart';
 import '../../models/training_log.dart';
 import '../../models/training_session.dart';
 import '../../theme/app_tokens.dart';
+import '../../training/exercise_catalog.dart';
 import '../../widgets/common/lively.dart';
 import '../../widgets/common/motion.dart';
 import '../../widgets/design/design.dart';
+import 'exercise_demo.dart';
 import 'training_actual_fields.dart' show formatTrainingWeight;
+import 'training_studio_widgets.dart';
 
 // In-tab building blocks of the redesigned Training root (dark redesign
 // 2026-09-28). They only render values the store derived
@@ -304,10 +307,16 @@ class _WeekDayCell extends StatelessWidget {
 
 /// One meta item of the workout card ("6 exercises", "≈ 50 min").
 class TrainingMetaItem extends StatelessWidget {
-  const TrainingMetaItem({super.key, required this.icon, required this.text});
+  const TrainingMetaItem({
+    super.key,
+    required this.icon,
+    required this.text,
+    this.semanticLabel,
+  });
 
   final IconData icon;
   final String text;
+  final String? semanticLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -320,6 +329,7 @@ class TrainingMetaItem extends StatelessWidget {
         Flexible(
           child: Text(
             text,
+            semanticsLabel: semanticLabel,
             style: AppType.ui(
               13,
               weight: FontWeight.w600,
@@ -329,6 +339,182 @@ class TrainingMetaItem extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// The selected workout owns the preview, including a hand-picked workout
+/// or the frozen plan behind Resume. Only the shared stills are loaded here.
+class TrainingWorkoutBrief extends StatelessWidget {
+  const TrainingWorkoutBrief({
+    super.key,
+    required this.eyebrow,
+    required this.shown,
+    required this.session,
+  });
+
+  final String eyebrow;
+  final TrainingNextWorkout shown;
+  final TrainingSessionSnapshot? session;
+
+  ExerciseMove? get _pose {
+    final saved = session;
+    if (saved != null) {
+      if (saved.phase == TrainingSessionPhase.review) return null;
+      // Rest belongs to the set just finished. At an exercise boundary
+      // the player resumes on the following movement.
+      final advance =
+          saved.phase == TrainingSessionPhase.rest &&
+          saved.setIndex + 1 == saved.exercise.sets;
+      final index = saved.exerciseIndex + (advance ? 1 : 0);
+      if (index >= saved.workout.exercises.length) return null;
+      return exerciseForName(saved.workout.exercises[index].name);
+    }
+
+    final exercises = shown.workout.exercises;
+    final first = exercises.first;
+    final opening = exerciseForName(first.name);
+    // The sample plans all open with the same five-minute march. Show a
+    // working movement on the cover while retaining the prescribed order.
+    final warmup =
+        opening == ExerciseMove.marchInPlace &&
+        first.sets == 1 &&
+        first.durationSeconds == 300;
+    if (opening != null && !warmup) return opening;
+    for (final exercise in exercises.skip(1)) {
+      final move = exerciseForName(exercise.name);
+      if (move != null) return move;
+    }
+    return opening;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final l10n = context.l10n;
+    final saved = session;
+    final move = _pose;
+    final titleStyle = AppType.display(30, color: t.ink, height: 1.05);
+    final scaler = trainingHeadingScaler(context);
+    final heading = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          eyebrow.toUpperCase(),
+          key: const ValueKey('training-card-eyebrow'),
+          semanticsLabel: eyebrow,
+          style: AppType.ui(
+            12,
+            weight: FontWeight.w800,
+            color: t.accentText,
+            letterSpacing: 0.96,
+            height: kTrainingLine,
+          ),
+        ),
+        const SizedBox(height: kSpace8),
+        HeadingSemantics(
+          level: 2,
+          child: Text(
+            shown.title,
+            key: const ValueKey('training-card-title'),
+            textScaler: scaler,
+            style: titleStyle,
+          ),
+        ),
+      ],
+    );
+    final facts = [
+      TrainingMetaItem(
+        icon: AppIcons.sort,
+        text: l10n.trainingPageExerciseCount(shown.exerciseCount),
+      ),
+      TrainingMetaItem(
+        icon: AppIcons.fitnessCenter,
+        text: saved == null
+            ? l10n.trainingPlannedSetCount(shown.workout.totalSets)
+            : l10n.trainingTimerSetsDone(
+                saved.completedSets.length,
+                saved.totalSets,
+              ),
+        semanticLabel: saved == null
+            ? null
+            : l10n.trainingTimerProgress(
+                saved.completedSets.length,
+                saved.totalSets,
+              ),
+      ),
+      TrainingMetaItem(
+        icon: AppIcons.schedule,
+        text: l10n.trainingMinutesEstimate(shown.estimatedMinutes),
+      ),
+    ];
+    return LayoutBuilder(
+      builder: (context, box) {
+        final size = (box.maxWidth * 0.44).clamp(104.0, 172.0);
+        final available = box.maxWidth - size - kSpace12;
+        final art = move == null
+            ? null
+            : SizedBox.square(
+                key: const ValueKey('training-workout-pose'),
+                dimension: size,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      radius: 0.6,
+                      colors: [
+                        t.orbBody.withValues(alpha: 0.28),
+                        t.orbBody.withValues(alpha: 0),
+                      ],
+                    ),
+                  ),
+                  child: ExerciseIllustration(move: move),
+                ),
+              );
+        if (art == null ||
+            available < MediaQuery.textScalerOf(context).scale(13) * 8) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: kSpace12,
+            children: [
+              heading,
+              if (art != null) Center(child: art),
+              Wrap(spacing: kSpace12, runSpacing: kSpace8, children: facts),
+            ],
+          );
+        }
+
+        // Give a long title the full card width before splitting a word
+        // beside the illustration, especially in German.
+        final measure = TextPainter(
+          text: TextSpan(text: shown.title, style: titleStyle),
+          textDirection: Directionality.of(context),
+          textScaler: scaler,
+          maxLines: 2,
+        )..layout(maxWidth: available);
+        final above =
+            measure.didExceedMaxLines || measure.minIntrinsicWidth > available;
+        measure.dispose();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: kSpace8,
+          children: [
+            if (above) heading,
+            Row(
+              spacing: kSpace12,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: kSpace8,
+                    children: [if (!above) heading, ...facts],
+                  ),
+                ),
+                art,
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -344,9 +530,8 @@ String? trainingLastTimeText(AppLocalizations l10n, TrainingSetActual? set) {
       : l10n.trainingLastTimeWeight(formatTrainingWeight(weight, l10n), reps);
 }
 
-/// The workout card's exercise list: the first three rows with "Last time"
-/// and the prescription, then the remaining names. A row reveals its rest and
-/// notes on tap; the names line shows every row.
+/// Exercise thumbnails open the demo. Names and prescriptions open the
+/// prescribed rest and notes independently, including for custom exercises.
 class TrainingExerciseRows extends StatefulWidget {
   const TrainingExerciseRows({super.key, required this.exercises});
 
@@ -360,21 +545,19 @@ class _TrainingExerciseRowsState extends State<TrainingExerciseRows> {
   final Set<int> _expanded = {};
   bool _all = false;
 
-  static List<String?> _ids(List<TrainingExercisePreview> exercises) => [
-    for (final preview in exercises) preview.exercise.id,
-  ];
-
   @override
   void didUpdateWidget(covariant TrainingExerciseRows oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // The store allocates a new preview list per build; only another set of
-    // exercises resets what the user opened.
-    final before = _ids(oldWidget.exercises);
-    final after = _ids(widget.exercises);
+    // Rebuilding a preview from history leaves notes open. A different
+    // selection resets them even when its exercises have no saved IDs.
+    final before = oldWidget.exercises;
+    final after = widget.exercises;
     if (before.length != after.length ||
-        [
-          for (var i = 0; i < after.length; i++) before[i] == after[i],
-        ].contains(false)) {
+        after.indexed.any((item) {
+          final old = before[item.$1].exercise;
+          final next = item.$2.exercise;
+          return old.id != next.id || old.name != next.name;
+        })) {
       _expanded.clear();
       _all = false;
     }
@@ -386,47 +569,62 @@ class _TrainingExerciseRowsState extends State<TrainingExerciseRows> {
     final l10n = context.l10n;
     final exercises = widget.exercises;
     final visible = _all ? exercises.length : math.min(3, exercises.length);
-    final divider = BoxDecoration(
-      border: Border(top: BorderSide(color: t.cardBorder)),
-    );
+    final reveal = _all
+        ? l10n.trainingStudioLessExercises
+        : l10n.trainingStudioAllExercises(exercises.length);
+    final divider = Divider(height: 1, color: t.cardBorder);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (var i = 0; i < visible; i++)
-          DecoratedBox(decoration: divider, child: _row(context, i)),
-        if (exercises.length > 3)
-          DecoratedBox(
-            decoration: divider,
-            child: Semantics(
-              button: true,
-              label: _all
-                  ? l10n.trainingStudioLessExercises
-                  : l10n.trainingStudioAllExercises(exercises.length),
-              child: InkWell(
-                key: const ValueKey('training-all-exercises'),
-                onTap: () => setState(() => _all = !_all),
-                child: ExcludeSemantics(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(40, 9, 0, 9),
-                      child: Text(
-                        _all
-                            ? l10n.trainingStudioLessExercises
-                            : l10n.trainingMoreExercises(
-                                exercises
-                                    .skip(3)
-                                    .map((preview) => preview.exercise.name)
-                                    .join(', '),
-                              ),
-                        style: AppType.ui(13, color: t.ink3, height: 1.35),
+        for (var i = 0; i < visible; i++) ...[divider, _row(context, i)],
+        if (exercises.length > 3) ...[
+          divider,
+          Semantics(
+            button: true,
+            expanded: _all,
+            label: reveal,
+            child: InkWell(
+              key: const ValueKey('training-all-exercises'),
+              onTap: () => setState(() => _all = !_all),
+              child: ExcludeSemantics(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minHeight: kButtonMinHeight,
+                  ),
+                  child: Row(
+                    spacing: kSpace8,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _all
+                              ? reveal
+                              : l10n.trainingMoreExercises(
+                                  exercises
+                                      .skip(3)
+                                      .map((preview) => preview.exercise.name)
+                                      .join(', '),
+                                ),
+                          maxLines: _all ? null : 2,
+                          overflow: _all ? null : TextOverflow.ellipsis,
+                          style: AppType.ui(
+                            14,
+                            weight: FontWeight.w700,
+                            color: t.accentText,
+                          ),
+                        ),
                       ),
-                    ),
+                      Icon(
+                        _all ? AppIcons.expandLess : AppIcons.expandMore,
+                        color: t.accentText,
+                        size: AppIconSize.standard,
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
+        ],
       ],
     );
   }
@@ -436,127 +634,145 @@ class _TrainingExerciseRowsState extends State<TrainingExerciseRows> {
     final l10n = context.l10n;
     final preview = widget.exercises[i];
     final exercise = preview.exercise;
-    final timed = exercise.isTimed;
-    final prescription = timed
-        ? l10n.trainingPageSetsTime(exercise.sets, exercise.durationSeconds!)
-        : l10n.trainingSetsRepsShort(exercise.sets, exercise.reps!);
-    final spoken = timed
-        ? prescription
-        : l10n.trainingPageSetsReps(exercise.sets, exercise.reps!);
+    final seconds = exercise.durationSeconds;
+    final prescription = seconds == null
+        ? l10n.trainingPageSetsReps(exercise.sets, exercise.reps!)
+        : seconds % 60 == 0
+        ? l10n.coachWorkoutLogSetsMinutes(exercise.sets, seconds ~/ 60)
+        : l10n.trainingPageSetsTime(exercise.sets, seconds);
     final last = trainingLastTimeText(l10n, preview.lastTopSet);
     final expanded = _expanded.contains(i);
-    // From 1.5x text the prescription moves under the name.
-    final large = MediaQuery.textScalerOf(context).scale(16) > 24;
-    final prescriptionText = Text(
-      prescription,
-      textAlign: large ? TextAlign.start : TextAlign.end,
-      style: AppType.ui(
-        14,
-        weight: FontWeight.w700,
-        color: t.inkMuted,
-        height: kTrainingLine,
-      ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final move = exerciseForName(exercise.name);
+    final large = trainingLargeText(context);
+    final leading = move == null
+        ? TrainingIndexBadge(number: i + 1)
+        : TrainingDemoButton(
+            key: ValueKey('training-exercise-demo-$i'),
+            thumbnail: ExerciseIllustration(move: move),
+            exercise: exercise.name,
+            onTap: () => showExerciseDemo(context, move),
+          );
+    Widget withLeading(Widget body) => large
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: kSpace8,
+            children: [leading, body],
+          )
+        : Row(
+            spacing: kSpace12,
+            children: [
+              leading,
+              Expanded(child: body),
+            ],
+          );
+
+    final details = Row(
+      spacing: kSpace8,
       children: [
-        Semantics(
-          button: true,
-          expanded: expanded,
-          label: ['${i + 1}. ${exercise.name}', spoken, ?last].join(', '),
-          child: InkWell(
-            key: ValueKey('training-exercise-$i'),
-            onTap: () => setState(() {
-              expanded ? _expanded.remove(i) : _expanded.add(i);
-            }),
-            child: ExcludeSemantics(
-              child: Container(
-                // A row without "Last time" still is a 44 px target.
-                constraints: const BoxConstraints(minHeight: 44),
-                padding: const EdgeInsets.symmetric(vertical: 9),
-                alignment: AlignmentDirectional.centerStart,
-                child: Row(
-                  children: [
-                    TrainingIndexBadge(number: i + 1),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            exercise.name,
-                            style: AppType.ui(
-                              15,
-                              weight: FontWeight.w700,
-                              color: t.ink,
-                              height: kTrainingLine,
-                            ),
-                          ),
-                          if (last != null) ...[
-                            const SizedBox(height: 1),
-                            Text(
-                              last,
-                              style: AppType.ui(
-                                12,
-                                color: t.ink3,
-                                height: kTrainingLine,
-                              ),
-                            ),
-                          ],
-                          if (large) ...[
-                            const SizedBox(height: 2),
-                            prescriptionText,
-                          ],
-                        ],
-                      ),
-                    ),
-                    if (!large) ...[
-                      const SizedBox(width: 8),
-                      // Long localized prescriptions wrap instead of pushing
-                      // the name out of the row.
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 120),
-                        child: prescriptionText,
-                      ),
-                    ],
-                  ],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: kSpace4,
+            children: [
+              Text(
+                exercise.name,
+                style: AppType.ui(
+                  15,
+                  weight: FontWeight.w700,
+                  color: t.ink,
+                  height: kTrainingLine,
                 ),
               ),
-            ),
+              Wrap(
+                spacing: kSpace12,
+                runSpacing: kSpace4,
+                children: [
+                  Text(
+                    last != null && exercise.reps != null
+                        ? l10n.trainingSetsRepsShort(
+                            exercise.sets,
+                            exercise.reps!,
+                          )
+                        : prescription,
+                    style: AppType.ui(
+                      13,
+                      weight: FontWeight.w600,
+                      color: t.ink2,
+                      tabular: true,
+                    ),
+                  ),
+                  if (last != null)
+                    Text(last, style: AppType.ui(13, color: t.ink3)),
+                ],
+              ),
+            ],
           ),
         ),
-        maybeAnimatedSize(
-          context,
-          duration: const Duration(milliseconds: 180),
-          alignment: Alignment.topCenter,
-          child: expanded
-              ? Padding(
-                  padding: const EdgeInsets.fromLTRB(40, 0, 0, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        l10n.trainingPageRestSeconds(exercise.restSeconds),
-                        style: AppType.ui(
-                          12,
-                          weight: FontWeight.w600,
-                          color: t.accentText,
-                          height: kTrainingLine,
-                        ),
-                      ),
-                      if (exercise.notes.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          exercise.notes,
-                          style: AppType.ui(13, color: t.ink2, height: 1.45),
-                        ),
-                      ],
-                    ],
-                  ),
-                )
-              : const SizedBox(width: double.infinity),
+        Icon(
+          expanded ? AppIcons.expandLess : AppIcons.expandMore,
+          size: AppIconSize.standard,
+          color: t.ink2,
         ),
       ],
+    );
+    final summary = Semantics(
+      button: true,
+      expanded: expanded,
+      label: ['${i + 1}. ${exercise.name}', prescription, ?last].join(', '),
+      child: InkWell(
+        key: ValueKey('training-exercise-$i'),
+        onTap: () => setState(() {
+          expanded ? _expanded.remove(i) : _expanded.add(i);
+        }),
+        child: ExcludeSemantics(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: kButtonMinHeight),
+            child: move == null ? withLeading(details) : details,
+          ),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: kSpace8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (move == null) summary else withLeading(summary),
+          maybeAnimatedSize(
+            context,
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment.topCenter,
+            child: expanded
+                ? Padding(
+                    padding: EdgeInsetsDirectional.only(
+                      start: large ? 0 : IconButtonSize.large.target + kSpace12,
+                      top: kSpace8,
+                      bottom: kSpace4,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: kSpace4,
+                      children: [
+                        Text(
+                          l10n.trainingPageRestSeconds(exercise.restSeconds),
+                          style: AppType.ui(
+                            13,
+                            weight: FontWeight.w600,
+                            color: t.accentText,
+                          ),
+                        ),
+                        if (exercise.notes.isNotEmpty)
+                          Text(
+                            exercise.notes,
+                            style: AppType.ui(13, color: t.ink2, height: 1.45),
+                          ),
+                      ],
+                    ),
+                  )
+                : const SizedBox(width: double.infinity),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1220,13 +1436,21 @@ String trainingWorkoutMeta(AppLocalizations l10n, TrainingHistoryEntry entry) {
   // No duration, nothing to show ("0 min" would lie). Only a free log says
   // Logged: a played workout can end without a duration too.
   if (trainingEntryHasDuration(entry)) {
-    final elapsed = entry.finishedAt.difference(entry.snapshot.startedAt);
-    final minutes = (elapsed.inSeconds / 60).round();
-    return '$day · ${l10n.trainingDurationMinutes(minutes)}';
+    return '$day · ${trainingWorkoutDuration(l10n, entry)}';
   }
   return isLoggedTrainingEntry(entry)
       ? '$day · ${l10n.trainingHistoryLogged}'
       : day;
+}
+
+/// Short sessions have a duration too, even when it rounds to zero minutes.
+String trainingWorkoutDuration(AppLocalizations l, TrainingHistoryEntry entry) {
+  final elapsed = entry.finishedAt.difference(entry.snapshot.startedAt);
+  if (elapsed.inSeconds == 0) return '< ${l.trainingHistorySetSeconds(1)}';
+  if (elapsed.inMinutes == 0) {
+    return l.trainingHistorySetSeconds(elapsed.inSeconds);
+  }
+  return l.trainingDurationMinutes((elapsed.inSeconds / 60).round());
 }
 
 /// The training glyph on a finished workout's tile, in a stable hue per
@@ -1344,35 +1568,28 @@ class TrainingRecordBadge extends StatelessWidget {
   );
 }
 
-/// An exercise's number on a quiet 28 px tile, as in the workout card's
-/// rows.
+/// A custom exercise retains its place in the sequence without implying
+/// that a matching demonstration exists.
 class TrainingIndexBadge extends StatelessWidget {
   const TrainingIndexBadge({super.key, required this.number});
 
   final int number;
 
-  /// Below [rChip]: the tile is only 28 px.
-  static const double radius = 9;
-
   @override
   Widget build(BuildContext context) {
     final t = context.t;
     return Container(
-      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+      width: IconButtonSize.large.target,
+      height: IconButtonSize.large.target,
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: t.surf2,
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: BorderRadius.circular(rControl),
       ),
       child: Text(
         '$number',
-        style: AppType.ui(
-          13,
-          weight: FontWeight.w800,
-          color: t.ink2,
-          height: kTrainingLine,
-        ),
+        textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5),
+        style: AppType.display(18, color: t.ink2),
       ),
     );
   }

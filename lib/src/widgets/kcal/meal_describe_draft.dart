@@ -264,16 +264,16 @@ class _DraftFooter extends StatelessWidget {
     final empty = draft.items.isEmpty;
     final loggable = draft.isLoggable;
     // The empty draft has its own card ([_EmptyDraft]).
-    final zeroHint = empty || loggable ? null : l10n.foodDescribeZeroKcalHint;
+    final overflow = loggable ? null : draft.overflow;
+    final addHint = empty || loggable
+        ? null
+        : overflow?.hint(l10n) ?? l10n.foodDescribeZeroKcalHint;
     final large = MediaQuery.textScalerOf(context).scale(14) > 18;
     final kcal = Text.rich(
       TextSpan(
         children: [
           TextSpan(
-            text: formatThousands(
-              empty ? 0 : result.caloriesKcal,
-              l10n.localeName,
-            ),
+            text: formatThousands(draft.caloriesKcal, l10n.localeName),
             style: AppType.display(28, color: t.onBrandSurface, height: 1.1),
           ),
           TextSpan(
@@ -284,7 +284,7 @@ class _DraftFooter extends StatelessWidget {
       ),
       key: const ValueKey('meal-describe-total-kcal'),
     );
-    final macros = empty
+    final macros = empty || overflow == MealTotalOverflow.macros
         ? const SizedBox.shrink()
         : SavedMealNutrients(result: result);
     final totals = Container(
@@ -324,11 +324,11 @@ class _DraftFooter extends StatelessWidget {
       key: const ValueKey('meal-describe-edit'),
       label: l10n.foodDescribeEdit,
       icon: AppIcons.tune,
-      onTap: empty || adding ? null : onEdit,
+      onTap: empty || adding || overflow != null ? null : onEdit,
       expand: large,
     );
     final add = Semantics(
-      hint: zeroHint,
+      hint: addHint,
       child: PrimaryActionButton(
         key: const ValueKey('meal-describe-add'),
         label: l10n.commonAdd,
@@ -341,11 +341,11 @@ class _DraftFooter extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         totals,
-        if (zeroHint != null) ...[
+        if (addHint != null) ...[
           const SizedBox(height: 10),
           // Read in order too: VoiceOver users may have hints turned off.
           Text(
-            zeroHint,
+            addHint,
             key: const ValueKey('meal-describe-zero-hint'),
             style: AppType.ui(
               12,
@@ -463,20 +463,15 @@ class _DraftLineEditorState extends State<_DraftLineEditor> {
     final selected = item.selected;
     final (title, brand) = _candidateName(selected, item);
     final said = item.described.amountText?.trim();
+    final macros = item.macrosPer100G;
     final preview = MealAnalysisResult(
       mealName: title,
       caloriesKcal: item.caloriesKcal,
       estimatedGrams: item.grams,
       kcalPer100G: selected.kcalPer100G,
-      protein: MealAnalysisResult.macroForGrams(
-        selected.proteinPer100G,
-        item.grams,
-      ),
-      carbs: MealAnalysisResult.macroForGrams(
-        selected.carbsPer100G,
-        item.grams,
-      ),
-      fat: MealAnalysisResult.macroForGrams(selected.fatPer100G, item.grams),
+      protein: MealAnalysisResult.macroForGrams(macros.protein, item.grams),
+      carbs: MealAnalysisResult.macroForGrams(macros.carbs, item.grams),
+      fat: MealAnalysisResult.macroForGrams(macros.fat, item.grams),
       confidence: '',
       portionNotes: '',
     );
@@ -590,6 +585,13 @@ class _DraftLineEditorState extends State<_DraftLineEditor> {
                   key: const ValueKey('describe-line-kcal'),
                 ),
                 const SizedBox(height: 6),
+                if (macros.estimated) ...[
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: _OriginBadge(origin: DraftItemOrigin.estimate),
+                  ),
+                  const SizedBox(height: 4),
+                ],
                 SavedMealNutrients(result: preview),
               ],
             ),

@@ -39,7 +39,7 @@ void main() {
     final recipe = importedPortions(portionCandidate());
     expect(recipe.displayIngredients(enL10n), '200 g mince');
     expect(recipe.ingredients, '800 g mince');
-    expect(recipe.toMealResult().protein, '30 g');
+    expect(recipe.toMealResultForServings(1).protein, '30 g');
     expect(
       FitnessRecipe.fromRow(recipe.toRow()).displayIngredients(enL10n),
       '200 g mince',
@@ -68,7 +68,7 @@ void main() {
       });
       expect(recipe.displayIngredients(enL10n), '200 g mince');
       expect(recipe.displayIngredients(enL10n, servings: 2), '400 g mince');
-      expect(recipe.toMealResult().caloriesKcal, 350);
+      expect(recipe.toMealResultForServings(1).caloriesKcal, 350);
     },
   );
 
@@ -149,7 +149,7 @@ void main() {
       final confirmed = recipe.withConfirmedNutritionBasis(2);
       expect(confirmed.batchServings, 4);
       expect(confirmed.displayIngredients(enL10n), '200 g mince');
-      expect(confirmed.toMealResult().caloriesKcal, 175);
+      expect(confirmed.toMealResultForServings(1).caloriesKcal, 175);
     },
   );
 

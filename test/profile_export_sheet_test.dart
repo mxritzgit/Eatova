@@ -240,18 +240,21 @@ void main() {
   testWidgets(
       'scheitert der Server-Abruf, sagt das Sheet es EHRLICH statt '
       'Vollstaendigkeit zu behaupten', (tester) async {
-    await oeffneExport(
-      tester,
-      onExportData: () async => throw Exception('offline'),
-    );
-
-    expect(find.textContaining('unvollständig'), findsOneWidget);
-    expect(
-      find.textContaining('Vollständige Kopie deiner gespeicherten Daten'),
-      findsNothing,
-      reason: 'ein fehlgeschlagener Abruf darf keine Vollstaendigkeit '
-          'behaupten',
-    );
+    for (final load in <Future<String> Function()>[
+      () => throw StateError('unavailable'),
+      () async => throw Exception('offline'),
+    ]) {
+      await oeffneExport(tester, onExportData: load);
+      expect(find.textContaining('unvollständig'), findsOneWidget);
+      expect(
+        find.textContaining('Vollständige Kopie deiner gespeicherten Daten'),
+        findsNothing,
+        reason: 'ein fehlgeschlagener Abruf darf keine Vollstaendigkeit '
+            'behaupten',
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
   });
 
   group('welche Tabellen die Auskunft abdecken muss', () {

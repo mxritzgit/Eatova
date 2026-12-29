@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:clock/clock.dart';
 import 'package:eatova/src/app/home_store.dart';
+import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/fitness_recipe.dart';
 import 'package:eatova/src/models/planned_meal.dart';
 import 'package:eatova/src/screens/recipes/meal_plan_screen.dart';
@@ -40,6 +41,16 @@ class _GatedStore extends HomeStore {
     final error = failure;
     if (error != null) throw error;
     return super.savePlannedMeal(plan);
+  }
+
+  @override
+  Future<({SyncDelivery delivery, int added})> addPlannedMeals(
+    List<PlannedMeal> plans,
+  ) async {
+    final error = failure;
+    if (error != null) throw error;
+    await gate.future;
+    return super.addPlannedMeals(plans);
   }
 }
 
@@ -83,6 +94,49 @@ Future<void> _tryToClose(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a failed week application reveals its error and the retry '
+      'closes only the preview', (tester) async {
+    final store = _GatedStore()..failure = const MealPlanLimitReached();
+    addTearDown(store.dispose);
+    await withClock(Clock.fixed(_today), () async {
+      await pumpLocalized(
+        tester,
+        MealPlanScreen(store: store),
+        locale: const Locale('en'),
+        surfaceSize: const Size(320, 568),
+      );
+      final suggest = find.byKey(const ValueKey('meal-plan-suggest'));
+      await tester.ensureVisible(suggest);
+      await tester.tap(suggest);
+      await tester.pumpAndSettle();
+      final apply = find.byKey(const ValueKey('meal-plan-suggest-apply'));
+      await tester.tap(apply);
+      await tester.pumpAndSettle();
+      final error = find.text(enL10n.mealPlanLimitReached(kMaxOpenPlannedMeals));
+      expect(error.hitTestable(), findsOneWidget);
+      expect(store.plannedMeals, isEmpty);
+
+      store.failure = null;
+      await tester.tap(apply);
+      await tester.pump();
+      final reminder = showModalBottomSheet<double>(
+        context: tester.element(apply),
+        builder: (_) => const Text('Weigh in'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      store.gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Weigh in'), findsOneWidget);
+      expect(apply, findsNothing);
+      Navigator.of(tester.element(find.text('Weigh in'))).pop(72.5);
+      await tester.pumpAndSettle();
+      expect(await reminder, 72.5);
+      expect(store.plannedMeals, isNotEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   testWidgets('a save in flight keeps the editor and then confirms', (
     tester,
   ) async {
@@ -92,8 +146,17 @@ void main() {
       await _startSave(tester, store);
       await _tryToClose(tester);
 
+      final reminder = showModalBottomSheet<double>(
+        context: tester.element(_save),
+        builder: (_) => const Text('Weigh in'),
+      );
+      await tester.pumpAndSettle();
       store.gate.complete();
       await tester.pumpAndSettle();
+      expect(find.text('Weigh in'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Weigh in'))).pop(72.5);
+      await tester.pumpAndSettle();
+      expect(await reminder, 72.5);
       expect(_save, findsNothing);
       expect(find.text('Saved.'), findsOneWidget);
       expect(store.plannedMeals, hasLength(1));

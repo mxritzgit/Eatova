@@ -1,8 +1,10 @@
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/user_profile.dart';
 
+import '../outbox/outbox_test_helpers.dart' show pumpUntil;
 import '../support/fixlauf_a_helpers.dart';
 import '../support/pinned_clock.dart';
 
@@ -61,6 +63,24 @@ final DateTime _mittag = DateTime(2026, 8, 31, 12);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Boot über Mitternacht lässt die Summen auf dem neuen Tag', () {
+    var now = DateTime(2026, 8, 31, 23, 59);
+    return withClock(Clock(() => now), () async {
+      final s = await _bootMitAngehaltenenReads();
+      expect(s.store.dailyConsumedKcal, 500);
+      now = DateTime(2026, 9, 1, 0, 1);
+      expect(s.store.maybeRollOverToToday(), isTrue);
+      s.server.holdReads = false;
+      s.server.releaseReads();
+      await pumpUntil(() => !s.store.bootLoadInFlight);
+
+      expect(s.store.bootLoadInFlight, isFalse);
+      expect(s.store.loggedMeals, hasLength(2));
+      expect(s.store.dailyConsumedKcal, 0);
+      expect(s.store.macroProgress.proteinG, 0);
+    });
+  });
 
   test(
       'Live-Insert im Ladefenster ueberlebt die Server-Antwort von VOR dem '

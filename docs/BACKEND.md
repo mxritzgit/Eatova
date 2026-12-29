@@ -115,7 +115,11 @@ A trigger (`enforce_user_daily_row_cap`) bounds both per user and UTC day
 `ensureAiConsent` ([sheet](../lib/src/widgets/shared/ai_consent_sheet.dart),
 [controller](../lib/src/app/ai_trust.dart)): a grant counts only after this
 insert succeeded, a withdrawal takes effect on the device at once and is
-uploaded when the server is reachable. The Edge Functions do **not** check
+uploaded when the server is reachable. The encrypted, account-specific
+`pending_ai_withdrawal` slot survives sign-out until that account can
+retry. Resume and connectivity changes retry it. Account deletion clears
+it. An unreadable pending decision blocks adopting an older server grant.
+The Edge Functions do **not** check
 the consent yet, because builds released before it would break; enforcing it
 server-side (`analyze-meal`, `coach-chat`, `recipe-import` reading the latest
 `ai_consents` row) is a follow-up once those builds are retired. Both tables
@@ -650,12 +654,17 @@ POST only; body at most 256 KiB; an IP gate before any verification.
   `email` equal to `EATOVA_PUBSUB_PUSH_SA_EMAIL` and verified, not expired.
   Then `message.data` is decoded and `packageName` checked. A
   `subscriptionNotification` re-fetches `subscriptionsv2` and records the
-  result, a `voidedPurchaseNotification` revokes, a `testNotification`
-  answers 200.
+  result. A `voidedPurchaseNotification` revokes the matching successful
+  order. A different renewal's void is ignored. Without both IDs the
+  state returned by Play is authoritative. See [renewal order IDs](https://developer.android.com/google/play/billing/rtdn-reference#voided-purchase)
+  and [the successful order of a line item](https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2#subscriptionpurchaselineitem).
+  A `testNotification` answers 200.
 - **Repeats**: every delivery is verified and applied.
-  `record_store_subscription` orders events by `last_event_at`, so a repeated
-  Apple delivery writes the same signed state again and an older event is
-  `stale`; a Google delivery always re-reads the current state from Play.
+  With [the ordering migration](../supabase/migrations/20261226100000_apple_subscription_ordering.sql),
+  `record_store_subscription` checks ownership first. For Apple it then
+  compares purchase dates before signature times. A later signature for a
+  previous period cannot displace the current purchase. A Google delivery
+  re-reads the current state from Play.
   Either way a repeat adds no change of its own; it only refreshes
   `last_verified_at` and `updated_at`. Afterwards
   `record_store_notification` (Apple `notificationUUID`, Pub/Sub

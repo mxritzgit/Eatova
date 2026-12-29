@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:eatova/src/l10n/l10n.dart';
 import 'package:eatova/src/models/logged_meal.dart';
 import 'package:eatova/src/models/meal_analysis_result.dart';
+import 'package:eatova/src/theme/meal_slot_style.dart';
 import 'package:eatova/src/widgets/common/app_snack.dart';
 import 'package:eatova/src/widgets/kcal/meal_analysis_sheet.dart';
 import 'package:eatova/src/widgets/meal/meal_widgets.dart';
@@ -73,6 +74,7 @@ Future<void> _pumpOpenSheet(
             slot: MealSlot.snack,
             resultFuture: completer.future,
             previewImage: null,
+            offerEditValues: result.isOwnProduct,
             onAdd: (_, __) {
               _addCalls++;
               return 'id-1';
@@ -126,6 +128,7 @@ void main() {
   testWidgets('der 0-kcal-Wächter toastet ÜBER dem Scrim und loggt nichts',
       (tester) async {
     await _pumpOpenSheet(tester, _ohneKalorien);
+    expect(find.byKey(const ValueKey('analyse-kcal-per-100')), findsNothing);
 
     await _tapAdd(tester);
 
@@ -135,6 +138,26 @@ void main() {
     expect(find.byKey(const ValueKey('analyse-sheet')), findsOneWidget);
     expect(find.byKey(const ValueKey('analyse-adjust-button')),
         findsOneWidget);
+  });
+
+  testWidgets('a saved barcode without a weight uses servings and stays editable',
+      (tester) async {
+    final product = MealAnalysisResult.quickEntry(
+      name: 'Riegel',
+      caloriesKcal: 180,
+      barcode: '4006381333931',
+      servings: 1.5,
+    );
+    await _pumpOpenSheet(tester, product);
+    expect(find.text(product.servingsLabel(_de)), findsOneWidget);
+    expect(find.byKey(const ValueKey('analyse-kcal-per-100')), findsNothing);
+    expect(find.byKey(const ValueKey('analyse-adjust-button')), findsNothing);
+    expect(find.byKey(const ValueKey('analyse-edit-values')), findsOneWidget);
+    await _tapAdd(tester);
+    expect(_addCalls, 1);
+    _expectToastInsideSheet(
+      find.text(_de.commonKcalAddedToSlot(180, MealSlot.snack.label(_de))),
+    );
   });
 
   testWidgets('der Erfolgs-Toast liegt über dem Scrim und unter der Karte; '

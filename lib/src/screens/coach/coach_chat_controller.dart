@@ -100,20 +100,28 @@ class CoachRequestInputs {
 /// compression/EXIF scrub.
 @immutable
 class CoachFailedSend {
-  const CoachFailedSend({
-    required this.messageId,
-    required this.text,
-    this.imageBytes,
+  const CoachFailedSend._({
+    required ChatMessage question,
+    required String storedText,
+    String? storedId,
     this.imageMimeType,
     this.trainingContext,
-  });
+  }) : _question = question,
+       _storedText = storedText,
+       _storedId = storedId;
+
+  // The local bubble retains the command and any photo. History only
+  // contains the wish, sometimes with a target line for a recipe.
+  final ChatMessage _question;
+  final String _storedText;
+  final String? _storedId;
 
   /// Id of the bubble in the history; the retry removes exactly this one, so
   /// no duplicate appears.
-  final String messageId;
+  String get messageId => _storedId ?? _question.id;
 
-  final String text;
-  final Uint8List? imageBytes;
+  String get text => _question.content;
+  Uint8List? get imageBytes => _question.imageBytes;
   final String? imageMimeType;
   final CoachTrainingContext? trainingContext;
 }
@@ -168,10 +176,8 @@ class CoachChatController extends ChangeNotifier {
 
   // --- Inputs from the screen ------------------------------------------------
 
+  /// The signed-in account's backend, or null when signed out.
   CoachChatService? _service;
-
-  /// The signed-in account's backend; null means not logged in.
-  CoachChatService? get service => _service;
 
   /// Bumped on every account switch; review sheets and /plan and /log
   /// answers check it on top of the service identity.
@@ -399,7 +405,7 @@ class CoachChatController extends ChangeNotifier {
   /// Puts the limit notice up; whether it offers Premium is decided here,
   /// once per notice (at most once per UTC day, by the plan).
   void _raiseLimitNotice() {
-    if (_limitBanner) return;
+    if (_limitBanner || !quotaExhausted) return;
     final upsell =
         canOfferPremium && _subscription!.takeUpsell(PlanFeature.coach);
     _error = null;
@@ -415,6 +421,10 @@ class CoachChatController extends ChangeNotifier {
   /// A quota 429: the day is used up for this account, whatever
   /// conversation is open, and the plan learns it.
   void _limitErreicht(CoachQuotaExceeded e) {
+    // A delayed denial still leaves the question unsent, but cannot spend
+    // today's quota or today's upgrade hint.
+    final hit = e.planLimit;
+    if (hit != null && !hit.resetAt.isAfter(clock.now())) return;
     _quotaRevision++;
     _quota = ChatQuotaSnapshot(
       used: e.dailyLimit,
@@ -422,11 +432,10 @@ class CoachChatController extends ChangeNotifier {
       dailyLimit: e.dailyLimit,
     );
     if (e.limitNamed) _answerLimit = e.dailyLimit;
-    _limitHit = e.planLimit;
+    _limitHit = hit;
     _quotaMerken();
     _notify();
     final subscription = _subscription;
-    final hit = e.planLimit;
     if (subscription == null) return;
     if (hit != null) {
       subscription.noteLimitHit(hit);
@@ -663,6 +672,11 @@ class CoachChatController extends ChangeNotifier {
     final svc = _service;
     final sessionBeforeLoad = _activeSessionId;
     if (svc == null || _disposed) return;
+    final account = _accountRevision;
+    final visit = _conversationRevision;
+    bool isCurrent() =>
+        account == _accountRevision &&
+        _matchesConversation(svc, sessionBeforeLoad, visit);
     // Only on a repeat run: show spinner, clear old banner.
     if (!_loading) {
       _loading = true;
@@ -670,6 +684,9 @@ class CoachChatController extends ChangeNotifier {
       _notify();
     }
 
+    // The quota belongs to the account, even if the first history fails
+    // or a new chat takes its place before the read finishes.
+    final quotaFuture = _refreshQuota(svc, initial: true);
     List<ChatSession> sessions;
     try {
       sessions = await svc.loadSessions();
@@ -678,12 +695,14 @@ class CoachChatController extends ChangeNotifier {
       // default session anyway.
       sessions = const <ChatSession>[];
     }
-    if (_disposed || _activeSessionId != sessionBeforeLoad) return;
+    if (!isCurrent()) return;
     final activeId = sessions.isNotEmpty
         ? sessions.first.id
         : await svc.ensureDefaultSession();
+    if (!isCurrent()) return;
     if (activeId == null) {
-      if (_disposed || _activeSessionId != sessionBeforeLoad) return;
+      await quotaFuture;
+      if (!isCurrent()) return;
       _loading = false;
       // No session means no history to have failed (a retry after one).
       _historyUnavailable = false;
@@ -691,35 +710,16 @@ class CoachChatController extends ChangeNotifier {
       _notify();
       return;
     }
-    // These reads are independent once the active session is known. Start
-    // quota alongside history so a slow quota RPC does not add a round-trip
-    // to the first coach render.
-    final knownQuota = _quota;
-    final quotaFuture = () async {
-      // The plan counts once it is known (docs/PREMIUM.md 4.5); the RPC
-      // only echoes the limit it is handed.
-      if (_agreedPlanQuota() case final fromPlan?) return fromPlan;
-      try {
-        return await svc.loadQuotaToday();
-      } on CoachDataUnavailable {
-        // A cold start without the RPC falls back to what this account's
-        // memory knows for today; a used-up day then stays locked.
-        return knownQuota ?? await svc.rememberedQuotaToday();
-      }
-    }();
-
     List<ChatMessage> history;
     try {
       history = await svc.loadHistory(activeId);
     } on CoachDataUnavailable {
-      // Consume the parallel task on this early exit to avoid an unhandled
-      // failure while retaining the existing history error state.
       await quotaFuture;
+      if (!isCurrent()) return;
       // "Not loadable" is not "empty": an empty list would show the hero
       // state and present the history as deleted.
-      if (_disposed || _activeSessionId != sessionBeforeLoad) return;
       // The list did load: the sheet shows it, and picking a conversation
-      // there retries the history load and unlocks the composer.
+      // there retries the history load.
       if (sessions.isNotEmpty) _sessions = sessions;
       _loading = false;
       _historyUnavailable = true;
@@ -727,14 +727,11 @@ class CoachChatController extends ChangeNotifier {
       _notify();
       return;
     }
-    if (_disposed || _activeSessionId != sessionBeforeLoad) return;
+    if (!isCurrent()) return;
     _historyUnavailable = false;
     history = await _hydrateProposalImages(history);
-    // Unknown stays unknown: the last known state survives instead of being
-    // replaced by a guess.
-    // The quota RPC has been running alongside history; preserve the previous
-    // snapshot when it is unavailable rather than inventing a value.
-    final quota = await quotaFuture;
+    await quotaFuture;
+    if (!isCurrent()) return;
     var refreshedSessions = sessions;
     if (sessions.isEmpty) {
       try {
@@ -744,12 +741,10 @@ class CoachChatController extends ChangeNotifier {
       }
     }
     // A newly created or selected conversation takes precedence over bootstrap.
-    if (_disposed || _activeSessionId != sessionBeforeLoad) return;
+    if (!isCurrent()) return;
     _sessions = refreshedSessions;
     _activeSessionId = activeId;
     _messages = history;
-    // A plan that arrived meanwhile is newer than the read.
-    _quota = _agreedPlanQuota() ?? quota;
     _loading = false;
     // Fresh history from the server: a retry job pointing at a local bubble
     // that no longer exists would target nothing.
@@ -762,7 +757,10 @@ class CoachChatController extends ChangeNotifier {
   ///
   /// Rule: a network outage must neither consume nor refill the quota —
   /// [CoachChatService.loadQuotaToday] throws instead of inventing a snapshot.
-  Future<void> _refreshQuota(CoachChatService svc) async {
+  Future<void> _refreshQuota(
+    CoachChatService svc, {
+    bool initial = false,
+  }) async {
     if (_agreedPlanQuota() case final fromPlan?) {
       // The plan counts; a newer server count arrives via [_onPlanChanged].
       _quotaRevision++;
@@ -771,17 +769,22 @@ class CoachChatController extends ChangeNotifier {
         _quotaMerken();
         _notify();
       }
-      unawaited(_subscription!.refresh());
+      if (!initial) unawaited(_subscription!.refresh());
       return;
     }
+    final account = _accountRevision;
     final revision = ++_quotaRevision;
-    final ChatQuotaSnapshot frisch;
+    ChatQuotaSnapshot? frisch;
     try {
       frisch = await svc.loadQuotaToday();
     } on CoachDataUnavailable {
-      return;
+      // Only a cold start needs to recover today's server-named limit.
+      if (!initial || _quota != null) return;
+      frisch = await svc.rememberedQuotaToday();
     }
-    if (!_disposed &&
+    if (frisch != null &&
+        !_disposed &&
+        account == _accountRevision &&
         identical(_service, svc) &&
         revision == _quotaRevision) {
       _quota = frisch;
@@ -871,6 +874,8 @@ class CoachChatController extends ChangeNotifier {
       return;
     }
     _messages = history;
+    // A send may have failed while this visit was still loading.
+    if (_failedSend case final failed?) _attachFailedQuestion(failed);
     // A successful retry answers the history banner.
     if (retry) _error = null;
     _historyUnavailable = false;
@@ -1064,6 +1069,7 @@ class CoachChatController extends ChangeNotifier {
     final l10n = _l10n;
     final svc = _service;
     final sessionId = _activeSessionId;
+    final accountRevision = _accountRevision;
     final conversationRevision = _conversationRevision;
     final knownMessageIds = _messages.map((message) => message.id).toSet();
     final text = typedText.trim();
@@ -1071,6 +1077,7 @@ class CoachChatController extends ChangeNotifier {
     if (_disposed ||
         svc == null ||
         sessionId == null ||
+        _loading ||
         sending ||
         (text.isEmpty && !hasImage)) {
       return;
@@ -1173,16 +1180,15 @@ class CoachChatController extends ChangeNotifier {
       id: 'local-${DateTime.now().microsecondsSinceEpoch}',
       role: ChatRole.user,
       content: displayText,
-      createdAt: DateTime.now(),
+      createdAt: clock.now(),
       imageBytes: imageBytes,
     );
     // Retry job built before the request: same bubble, text and image. The
     // retry removes the message from the history and resends exactly this,
     // instead of creating a second bubble with the same content.
-    final auftrag = CoachFailedSend(
-      messageId: userMsg.id,
-      text: displayText,
-      imageBytes: imageBytes,
+    final auftrag = CoachFailedSend._(
+      question: userMsg,
+      storedText: displayText,
       imageMimeType: imageMimeType,
     );
     _frageZeigen(userMsg, sessionId: sessionId);
@@ -1198,6 +1204,7 @@ class CoachChatController extends ChangeNotifier {
         // switching stays possible while sending, and the answer to another
         // conversation must not type itself into this one.
         onPartialReply: (text) {
+          if (_accountRevision != accountRevision) return;
           if (!_matchesConversation(svc, sessionId, conversationRevision)) return;
           // When the dots turn into text the bubble takes the row's place; a
           // reader at the end keeps it in view. A reader scrolled up is never
@@ -1210,9 +1217,13 @@ class CoachChatController extends ChangeNotifier {
       );
       // The daily slot is spent even if the answer is discarded — hence
       // before the session comparison.
-      if (_disposed || !identical(_service, svc)) return;
-      _quotaUebernehmen(remaining: res.remaining, dailyLimit: res.dailyLimit);
-      if (res.remaining == null) _quotaNachfragen(svc);
+      if (_disposed || _accountRevision != accountRevision) return;
+      _quotaUebernehmen(
+        svc,
+        startedAt: userMsg.createdAt,
+        remaining: res.remaining,
+        dailyLimit: res.dailyLimit,
+      );
       final answer = ChatMessage(
         id: 'local-r-${DateTime.now().microsecondsSinceEpoch}',
         role: ChatRole.assistant,
@@ -1245,7 +1256,7 @@ class CoachChatController extends ChangeNotifier {
       }
       _antwortZeigen(answer);
     } on CoachQuotaExceeded catch (e) {
-      if (_disposed || !identical(_service, svc)) return;
+      if (_disposed || _accountRevision != accountRevision) return;
       // The server named the limit explicitly, so this replaces any prior
       // state regardless of the open session: the limit is per user.
       _limitErreicht(e);
@@ -1257,8 +1268,6 @@ class CoachChatController extends ChangeNotifier {
           message: e.message,
           limitNotice: ausPlan,
           auftrag: auftrag,
-          frage: userMsg,
-          stored: displayText,
         );
         return;
       }
@@ -1267,6 +1276,7 @@ class CoachChatController extends ChangeNotifier {
       // remains — otherwise the bubble would look sent.
       _fehlschlagZeigen(e.message, auftrag, limitNotice: ausPlan);
     } on CoachChatException catch (e) {
+      if (_accountRevision != accountRevision) return;
       _quotaNachfragen(svc);
       if (!_matchesConversation(svc, sessionId, conversationRevision)) {
         _fehlschlagNachRueckkehr(
@@ -1274,8 +1284,6 @@ class CoachChatController extends ChangeNotifier {
           sessionId: sessionId,
           message: e.message,
           auftrag: auftrag,
-          frage: userMsg,
-          stored: displayText,
         );
         return;
       }
@@ -1354,48 +1362,48 @@ class CoachChatController extends ChangeNotifier {
   /// A request failed after its session was left and opened again. The visit
   /// that sent it is gone, but the conversation is on screen: dropping the
   /// outcome made the thinking row vanish without a word, and a question the
-  /// server never stored was lost with the cleared composer. [stored] is the
-  /// text the server keeps for it (the wish, without the command).
+  /// server never stored was lost with the cleared composer.
   void _fehlschlagNachRueckkehr({
     required CoachChatService svc,
     required String sessionId,
     required String message,
     bool limitNotice = false,
     required CoachFailedSend auftrag,
-    required ChatMessage frage,
-    required String stored,
   }) {
     if (_disposed ||
         !identical(_service, svc) ||
         _activeSessionId != sessionId) {
       return;
     }
-    final letzte = _messages.isEmpty ? null : _messages.last;
-    final gespeichert = letzte != null &&
-        letzte.role == ChatRole.user &&
-        letzte.content.trim() == stored.trim();
     if (limitNotice) {
       _raiseLimitNotice();
     } else {
       _error = message;
     }
-    if (gespeichert) {
-      // The reload shows the stored question: the marker belongs to it.
-      _failedSend = CoachFailedSend(
-        messageId: letzte.id,
-        text: auftrag.text,
-        imageBytes: auftrag.imageBytes,
-        imageMimeType: auftrag.imageMimeType,
-        trainingContext: auftrag.trainingContext,
-      );
-    } else {
-      _failedSend = auftrag;
-      // A reload still in flight replaces the list anyway.
-      if (!_loading && !_messages.any((m) => m.id == frage.id)) {
-        _messages = [..._messages, frage];
-      }
-    }
+    _attachFailedQuestion(auftrag);
     _notify();
+  }
+
+  /// Failure and history can arrive in either order. The retry must remove
+  /// the visible question exactly once, whether it came from history or us.
+  void _attachFailedQuestion(CoachFailedSend failed) {
+    final last = _messages.lastOrNull;
+    final storedId = last != null &&
+            last.role == ChatRole.user &&
+            last.content.trim() == failed._storedText.trim()
+        ? last.id
+        : null;
+    _failedSend = CoachFailedSend._(
+      question: failed._question,
+      storedText: failed._storedText,
+      storedId: storedId,
+      imageMimeType: failed.imageMimeType,
+      trainingContext: failed.trainingContext,
+    );
+    if (storedId == null &&
+        !_messages.any((message) => message.id == failed._question.id)) {
+      _messages = [..._messages, failed._question];
+    }
   }
 
   /// History without the previous failure's bubble when the new attempt
@@ -1461,8 +1469,20 @@ class CoachChatController extends ChangeNotifier {
   /// Called before the session comparison on purpose: the quota is per user,
   /// so a discarded answer still spent the slot. Older function deployments
   /// send no limit and fall back to the current display value.
-  void _quotaUebernehmen({required int? remaining, required int? dailyLimit}) {
-    if (remaining == null || _disposed) return;
+  void _quotaUebernehmen(
+    CoachChatService svc, {
+    required DateTime startedAt,
+    required int? remaining,
+    required int? dailyLimit,
+  }) {
+    if (_disposed) return;
+    // The slot is reserved before generation. Across UTC midnight only a
+    // fresh read can tell which day it counted against.
+    if (remaining == null ||
+        coachQuotaDay(startedAt) != coachQuotaDay(clock.now())) {
+      _quotaNachfragen(svc);
+      return;
+    }
     _quotaRevision++;
     final limit = dailyLimit ?? limitForDisplay;
     final frei = remaining.clamp(0, limit);
@@ -1542,13 +1562,39 @@ class CoachChatController extends ChangeNotifier {
         row.workoutLogProposal == null;
   }
 
+  /// Older deployments didn't return an assistant id. For a known chat
+  /// consider only new rows. In a remapped chat only its last row can match.
+  List<ChatMessage> _mergeAnswer(
+    List<ChatMessage> history,
+    ChatMessage answer, {
+    Set<String>? knownMessageIds,
+  }) {
+    final index = history.lastIndexWhere((row) =>
+        row.id == answer.id ||
+        (answer.id.startsWith('local-') &&
+            (knownMessageIds == null
+                ? identical(row, history.last)
+                : !knownMessageIds.contains(row.id)) &&
+            _sameCompletedAnswer(row, answer)));
+    if (index < 0) return [...history, answer];
+    final persisted = history[index];
+    final recipe = persisted.recipeProposal;
+    final image = answer.recipeProposal?.imageBytes;
+    if (recipe == null || recipe.imageBytes != null || image == null) {
+      return history;
+    }
+    // Keep an image from the live response when the local read missed it.
+    return List<ChatMessage>.of(history)
+      ..[index] = persisted.withRecipeProposal(recipe.withImageBytes(image));
+  }
+
   /// A completed send may reach the server after a user has left and returned
   /// to its session. Reload that visit instead of appending an old local answer
   /// to history that may already contain the persisted row.
   Future<void> _reconcileReenteredSession(
     CoachChatService svc,
     String sessionId, {
-    ChatMessage? fallback,
+    required ChatMessage fallback,
     required Set<String> knownMessageIds,
   }) async {
     if (_disposed ||
@@ -1571,17 +1617,11 @@ class CoachChatController extends ChangeNotifier {
     if (history != null) history = await _hydrateProposalImages(history);
     if (!_matchesConversation(svc, sessionId, revision)) return;
     final loaded = history;
-    final messages = loaded ?? _messages;
-    _messages = [
-      ...messages,
-      if (fallback != null &&
-          !messages.any((message) =>
-              message.id == fallback.id ||
-              (fallback.id.startsWith('local-') &&
-                  !knownMessageIds.contains(message.id) &&
-                  _sameCompletedAnswer(message, fallback))))
-        fallback,
-    ];
+    _messages = _mergeAnswer(
+      loaded ?? _messages,
+      fallback,
+      knownMessageIds: knownMessageIds,
+    );
     _historyUnavailable = loaded == null;
     _loading = false;
     _error = loaded == null ? _l10n.coachErrorHistoryUnavailable : null;
@@ -1601,6 +1641,8 @@ class CoachChatController extends ChangeNotifier {
   }) async {
     final imageStore = RecipeImageStore.instance;
     final imageScope = imageStore.scopeToken;
+    final accountRevision = _accountRevision;
+    bool isCurrentAccount() => !_disposed && _accountRevision == accountRevision;
     final conversationRevision = _conversationRevision;
     final knownMessageIds = _messages.map((message) => message.id).toSet();
     final inputs = _requestInputs();
@@ -1611,13 +1653,13 @@ class CoachChatController extends ChangeNotifier {
       id: 'local-${DateTime.now().microsecondsSinceEpoch}',
       role: ChatRole.user,
       content: displayText,
-      createdAt: DateTime.now(),
+      createdAt: clock.now(),
     );
     // As in [send]: [displayText] carries the command, so a retry lands in
     // this branch again by itself.
-    final auftrag = CoachFailedSend(
-      messageId: userMsg.id,
-      text: displayText,
+    final auftrag = CoachFailedSend._(
+      question: userMsg,
+      storedText: request,
     );
     _frageZeigen(userMsg, sessionId: sessionId);
 
@@ -1640,9 +1682,13 @@ class CoachChatController extends ChangeNotifier {
               preferences: preferences,
             );
       // As in [send]: the slot is spent even if the card is discarded.
-      if (_disposed || !identical(_service, svc)) return;
-      _quotaUebernehmen(remaining: res.remaining, dailyLimit: res.dailyLimit);
-      if (res.remaining == null) _quotaNachfragen(svc);
+      if (!isCurrentAccount()) return;
+      _quotaUebernehmen(
+        svc,
+        startedAt: userMsg.createdAt,
+        remaining: res.remaining,
+        dailyLimit: res.dailyLimit,
+      );
       // Store the image under the SERVER message id, so history reconstruction
       // and the live card use the same key.
       final serverId = res.assistantMessageId;
@@ -1673,6 +1719,7 @@ class CoachChatController extends ChangeNotifier {
       if (!_matchesConversation(svc, sessionId, conversationRevision)) {
         if (res.sessionId == sessionId) {
           if (bildGespeichert != null) await bildGespeichert;
+          if (!isCurrentAccount()) return;
           await _reconcileReenteredSession(
             svc,
             sessionId,
@@ -1683,23 +1730,26 @@ class CoachChatController extends ChangeNotifier {
         return;
       }
       if (res.sessionId != sessionId) {
-        // Mirror of [send]. The reload rebuilds the card from
-        // `chat_messages.recipe` and rehydrates its image from disk, so the
-        // write has to be finished first.
+        // The server can return a paid proposal even if its insert failed.
         if (bildGespeichert != null) await bildGespeichert;
-        if (!_matchesConversation(svc, sessionId, conversationRevision)) return;
-        await _serverSessionUebernehmen(
+        if (!isCurrentAccount() ||
+            !_matchesConversation(svc, sessionId, conversationRevision)) {
+          return;
+        }
+        await _receiveRemappedAnswer(
           svc: svc,
-          angefragt: sessionId,
-          benutzt: res.sessionId,
+          sessionId: res.sessionId,
+          answer: answer,
+          isCurrentAccount: isCurrentAccount,
+          isCurrentSource: () => isCurrentAccount() &&
+              _matchesConversation(svc, sessionId, conversationRevision),
           l10n: l10n,
-          revision: conversationRevision,
         );
         return;
       }
       _antwortZeigen(answer);
     } on CoachQuotaExceeded catch (e) {
-      if (_disposed || !identical(_service, svc)) return;
+      if (!isCurrentAccount()) return;
       // As in [send]: the limit is per user, not per session.
       _limitErreicht(e);
       final ausPlan = _limitAusPlan(e);
@@ -1710,13 +1760,12 @@ class CoachChatController extends ChangeNotifier {
           message: e.message,
           limitNotice: ausPlan,
           auftrag: auftrag,
-          frage: userMsg,
-          stored: request,
         );
         return;
       }
       _fehlschlagZeigen(e.message, auftrag, limitNotice: ausPlan);
     } on CoachChatException catch (e) {
+      if (!isCurrentAccount()) return;
       _quotaNachfragen(svc);
       if (!_matchesConversation(svc, sessionId, conversationRevision)) {
         _fehlschlagNachRueckkehr(
@@ -1724,8 +1773,6 @@ class CoachChatController extends ChangeNotifier {
           sessionId: sessionId,
           message: e.message,
           auftrag: auftrag,
-          frage: userMsg,
-          stored: request,
         );
         return;
       }
@@ -1838,11 +1885,11 @@ class CoachChatController extends ChangeNotifier {
       id: 'local-${DateTime.now().microsecondsSinceEpoch}',
       role: ChatRole.user,
       content: displayText,
-      createdAt: DateTime.now(),
+      createdAt: clock.now(),
     );
-    final retry = CoachFailedSend(
-      messageId: userMsg.id,
-      text: displayText,
+    final retry = CoachFailedSend._(
+      question: userMsg,
+      storedText: stored,
       trainingContext: trainingContext,
     );
     _frageZeigen(userMsg, sessionId: sessionId);
@@ -1860,10 +1907,11 @@ class CoachChatController extends ChangeNotifier {
       if (!isCurrentAccount()) return;
       // Quota is account-wide, including responses to another conversation.
       _quotaUebernehmen(
+        svc,
+        startedAt: userMsg.createdAt,
         remaining: reply.remaining,
         dailyLimit: reply.dailyLimit,
       );
-      if (reply.remaining == null) _quotaNachfragen(svc);
       final answer = reply.answer;
       if (!isCurrentConversation()) {
         if (_activeSessionId == sessionId &&
@@ -1901,8 +1949,6 @@ class CoachChatController extends ChangeNotifier {
           message: error.message,
           limitNotice: ausPlan,
           auftrag: retry,
-          frage: userMsg,
-          stored: stored,
         );
         return;
       }
@@ -1926,8 +1972,6 @@ class CoachChatController extends ChangeNotifier {
             sessionId: sessionId,
             message: error.message,
             auftrag: retry,
-            frage: userMsg,
-            stored: stored,
           );
         }
         return;
@@ -1939,7 +1983,7 @@ class CoachChatController extends ChangeNotifier {
     if (!_disposed) _hooks.sendFinished();
   }
 
-  /// A paid plan or log can be valid even when its assistant history write
+  /// A paid proposal can be valid even when its assistant history write
   /// failed. Keep that buffered answer after remapping, without duplicating
   /// persisted IDs.
   Future<void> _receiveRemappedAnswer({
@@ -1985,10 +2029,7 @@ class CoachChatController extends ChangeNotifier {
     if (!isCurrentTarget()) return;
     history = await _hydrateProposalImages(history);
     if (!isCurrentTarget()) return;
-    _messages = [
-      ...history,
-      if (!history.any((message) => message.id == answer.id)) answer,
-    ];
+    _messages = _mergeAnswer(history, answer);
     _historyUnavailable = historyUnavailable;
     _loading = false;
     if (historyUnavailable) _error = l10n.coachErrorHistoryUnavailable;
@@ -2008,23 +2049,34 @@ class CoachChatController extends ChangeNotifier {
   Future<CoachRecipeAdoption?> adoptRecipe(
     ChatMessage message, {
     required Future<bool?> Function() confirm,
+    required bool Function() alreadyAdded,
     required Future<SyncDelivery> Function(FitnessRecipe recipe) create,
   }) async {
     final proposal = message.recipeProposal;
     if (proposal == null || _addingRecipe || _disposed) return null;
+    final account = _accountRevision;
+    final conversation = _conversationRevision;
+    final images = RecipeImageStore.instance;
+    final imageScope = images.scopeToken;
+    bool isCurrent() =>
+        !_disposed &&
+        _accountRevision == account &&
+        _conversationRevision == conversation &&
+        identical(images.scopeToken, imageScope) &&
+        _messages.contains(message);
     // Taken before the sheet: the navigator absorbs a second tap once the
     // route is pushed, but not a second accessibility action in that frame.
     _addingRecipe = true;
     _notify();
     try {
       final confirmed = await confirm();
-      if (confirmed != true || _disposed) return null;
+      if (confirmed != true || !isCurrent() || alreadyAdded()) return null;
       var imageAsset = '';
       var photoFailed = false;
       final bytes = proposal.imageBytes;
       if (bytes != null) {
-        final referenz = await RecipeImageStore.instance.save(bytes: bytes);
-        if (_disposed) return null;
+        final referenz = await images.save(bytes: bytes);
+        if (!isCurrent() || alreadyAdded()) return null;
         // A failed photo save does not discard the confirmed recipe; the
         // outcome message says so.
         if (referenz == null) {
@@ -2038,7 +2090,7 @@ class CoachChatController extends ChangeNotifier {
         slug: FitnessRecipe.coachProposalSlug(message.id),
       );
       final delivery = await create(recipe);
-      if (_disposed) return null;
+      if (!isCurrent()) return null;
       return (recipe: recipe, delivery: delivery, photoFailed: photoFailed);
     } finally {
       _addingRecipe = false;

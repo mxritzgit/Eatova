@@ -11,7 +11,7 @@ import 'dart:math' as math;
 import '../services/day_math.dart';
 import '../services/local_day.dart';
 import 'training_history.dart';
-import 'training_log.dart' show normalizeExerciseName;
+import 'training_log.dart' show TrainingLogLimits, normalizeExerciseName;
 import 'training_plan.dart';
 import 'training_session.dart';
 
@@ -90,6 +90,7 @@ List<TrainingSetActual> lastTrainingPerformanceFor(
   List<TrainingHistoryEntry> history, {
   required String planId,
   required TrainingExercise exercise,
+  bool requireWeight = false,
 }) {
   final id = exercise.id;
   if (id != null) {
@@ -98,6 +99,7 @@ List<TrainingSetActual> lastTrainingPerformanceFor(
       planId,
       id,
       isTimed: exercise.isTimed,
+      requireWeight: requireWeight,
     );
     if (own.isNotEmpty) return own;
   }
@@ -106,6 +108,7 @@ List<TrainingSetActual> lastTrainingPerformanceFor(
     excludePlanId: planId,
     exerciseName: exercise.name,
     isTimed: exercise.isTimed,
+    requireWeight: requireWeight,
   );
 }
 
@@ -116,27 +119,12 @@ List<TrainingSetActual> lastWeightedTrainingPerformanceFor(
   List<TrainingHistoryEntry> history, {
   required String planId,
   required TrainingExercise exercise,
-}) {
-  final name = normalizeExerciseName(exercise.name);
-  bool weighted(TrainingHistoryEntry entry) {
-    final ownPlan = entry.snapshot.plan.id == planId;
-    final exercises = entry.snapshot.workout.exercises;
-    return entry.snapshot.actualSets.any((actual) {
-      if (actual.weightKg == null) return false;
-      final candidate = exercises[actual.reference.exerciseIndex];
-      return candidate.isTimed == exercise.isTimed &&
-          (ownPlan
-              ? exercise.id != null && candidate.id == exercise.id
-              : normalizeExerciseName(candidate.name) == name);
-    });
-  }
-
-  return lastTrainingPerformanceFor(
-    history.where(weighted).toList(),
-    planId: planId,
-    exercise: exercise,
-  );
-}
+}) => lastTrainingPerformanceFor(
+  history,
+  planId: planId,
+  exercise: exercise,
+  requireWeight: true,
+);
 
 /// Last time's weight for set [setIndex]: that set's, else the last set's
 /// (spec A2); null without [sets].
@@ -192,8 +180,8 @@ typedef _Performance = ({
   List<TrainingSetActual> sets,
 });
 
-/// The sessions with performed sets of the first repetition exercise that
-/// [matches], newest first.
+/// One performed repetition exercise per session, newest first. For a
+/// repeated name prefer the first weighted occurrence, as for the prefill.
 List<_Performance> _performances(
   List<TrainingHistoryEntry> history,
   bool Function(TrainingHistoryEntry entry, TrainingExercise candidate) matches,
@@ -201,17 +189,25 @@ List<_Performance> _performances(
   final rows = <(TrainingHistoryEntry, _Performance)>[];
   for (final entry in history) {
     final exercises = entry.snapshot.workout.exercises;
-    final index = exercises.indexWhere((e) => !e.isTimed && matches(entry, e));
-    if (index < 0) continue;
-    final sets = [
-      for (final set in entry.snapshot.actualSets)
-        if (set.reference.exerciseIndex == index) set,
-    ];
-    if (sets.isEmpty) continue;
-    rows.add((
-      entry,
-      (finishedAt: entry.finishedAt, planned: exercises[index], sets: sets),
-    ));
+    _Performance? selected;
+    for (final (index, exercise) in exercises.indexed) {
+      if (exercise.isTimed || !matches(entry, exercise)) continue;
+      final sets = [
+        for (final set in entry.snapshot.actualSets)
+          if (set.reference.exerciseIndex == index) set,
+      ];
+      if (sets.isEmpty) continue;
+      final weighted = sets.any((set) => (set.weightKg ?? 0) > 0);
+      if (selected == null || weighted) {
+        selected = (
+          finishedAt: entry.finishedAt,
+          planned: exercise,
+          sets: sets,
+        );
+      }
+      if (weighted) break;
+    }
+    if (selected != null) rows.add((entry, selected));
   }
   rows.sort((a, b) => _newestFirst(a.$1, b.$1));
   return [for (final (_, performance) in rows) performance];
@@ -305,17 +301,19 @@ TrainingProgression? trainingProgressionFor(
       TrainingProgressionKind.hold => base,
       _ => tenPercentOff(base * 2) / 2,
     };
-    return weight <= 0 || weight > 2000
+    return weight <= 0 || weight > TrainingLogLimits.weightKgMax
         ? null
         : TrainingProgression(kind: kind, weightKg: weight);
   }
-  final reps = math.max(base.toInt(), exercise.reps!);
+  // Use what the user managed. A missed target can be much higher.
   final next = switch (kind) {
-    TrainingProgressionKind.increase => reps + 1,
-    TrainingProgressionKind.hold => reps,
-    _ => math.max(1, tenPercentOff(reps.toDouble())),
+    TrainingProgressionKind.increase => base.toInt() + 1,
+    TrainingProgressionKind.hold => base.toInt(),
+    _ => tenPercentOff(base),
   };
-  return next > 1000 ? null : TrainingProgression(kind: kind, reps: next);
+  return next < 1 || next > TrainingLogLimits.repsMax
+      ? null
+      : TrainingProgression(kind: kind, reps: next);
 }
 
 /// The selected plan's workout for today. The Today activity card shows

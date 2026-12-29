@@ -102,6 +102,30 @@ void main() {
     expect(saved.dailyKcalGoal, 2100);
   });
 
+  testWidgets('manual targets start from the reset plan', (tester) async {
+    final result = await _open(tester, _profile());
+    for (final key in [
+      'settings-energy-adjustment-reset',
+      'settings-manual-energy',
+      'settings-save',
+    ]) {
+      final action = find.byKey(ValueKey(key));
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+    }
+
+    final saved = (await result)!.profile;
+    final plain = _profile(adjustment: 0);
+    expect(saved.manualEnergy, isTrue);
+    expect(saved.energyAdjustmentKcal, 0);
+    expect(saved.dailyKcalGoal, plain.dailyKcalGoal);
+    expect(saved.proteinGoalG, plain.proteinGoalG);
+    expect(saved.carbsGoalG, plain.carbsGoalG);
+    expect(saved.fatGoalG, plain.fatGoalG);
+  });
+
   testWidgets('a reset is an unsaved change: leaving asks first', (
     tester,
   ) async {
@@ -124,13 +148,22 @@ void main() {
   renderMatrix(
     'the offset row fits at phone width and 2x text',
     (tester, c) async {
-      pinPhoneViewport(tester);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      addTearDown(tester.view.reset);
       await c.pump(
         tester,
         GoalsScreen(profile: _profile()),
         scaffold: false,
         safeArea: false,
       );
+      final number = find.descendant(
+        of: find.byType(SettingsPlanHero),
+        matching: find.byWidgetPredicate(
+          (w) => w is Text && w.style?.fontSize == 60,
+        ),
+      );
+      expect(tester.getSize(number).height, lessThan(120));
       await tester.ensureVisible(_row);
       await tester.pumpAndSettle();
       expect(_row, findsOneWidget);

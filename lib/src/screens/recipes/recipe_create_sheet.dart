@@ -72,68 +72,6 @@ class _RecipeField {
   bool get veraendert => controller.text != start;
 }
 
-/// D5: intercepts the drag-down dismiss of a modal bottom sheet.
-///
-/// A `PopScope` is not enough: a barrier tap goes through `Navigator.maybePop`
-/// (asks the pop disposition), but dragging goes `BottomSheet._handleDragEnd`
-/// → `onClosing` → `Navigator.pop`, which does not. The only lever from inside
-/// is the gesture arena: a vertical drag recognizer in the builder child sits
-/// below `_BottomSheetGestureDetector` and wins. Scrollables sit below this
-/// guard and stay unaffected. With [active] false no recognizer is registered
-/// at all, so an empty sheet still drags away.
-///
-/// Twin of `_DiscardDragGuard` in lib/src/widgets/kcal/edit_meal_sheet.dart.
-class _DiscardDragGuard extends StatefulWidget {
-  const _DiscardDragGuard({
-    required this.active,
-    required this.onDismissAttempt,
-    required this.child,
-  });
-
-  final bool active;
-  final VoidCallback onDismissAttempt;
-  final Widget child;
-
-  @override
-  State<_DiscardDragGuard> createState() => _DiscardDragGuardState();
-}
-
-class _DiscardDragGuardState extends State<_DiscardDragGuard> {
-  /// Minimum downward distance counted as "close". Deliberately small: the
-  /// guard swallows the gesture anyway, the only question is whether the user
-  /// gets an answer.
-  static const double _closeIntentPx = 32;
-
-  /// Fling threshold, mirroring `_kMinFlingVelocity` from bottom_sheet.dart.
-  static const double _flingVelocity = 700;
-
-  double _dy = 0;
-
-  void _onStart(DragStartDetails details) => _dy = 0;
-
-  void _onUpdate(DragUpdateDetails details) => _dy += details.primaryDelta ?? 0;
-
-  void _onEnd(DragEndDetails details) {
-    final velocity = details.primaryVelocity ?? 0;
-    if (_dy > _closeIntentPx || velocity > _flingVelocity) {
-      widget.onDismissAttempt();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      // Without translucent, gaps between children stay uncovered.
-      behavior: HitTestBehavior.translucent,
-      // Keep the child's element (and focused field) when dirty changes.
-      onVerticalDragStart: widget.active ? _onStart : null,
-      onVerticalDragUpdate: widget.active ? _onUpdate : null,
-      onVerticalDragEnd: widget.active ? _onEnd : null,
-      child: widget.child,
-    );
-  }
-}
-
 /// Reuses the existing numeric editor without saving or exposing source/photo edits.
 Future<FitnessRecipe?> showRecipeNutritionDraftEditor({
   required BuildContext context,
@@ -190,6 +128,7 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
   /// comparison runs against the start state, so undoing an edit clears
   /// dirty again.
   final List<_RecipeField> _felder = <_RecipeField>[];
+  final _formScroll = ScrollController();
 
   late final String _draftSlug;
   late final TextEditingController _name;
@@ -280,6 +219,7 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
 
   @override
   void dispose() {
+    _formScroll.dispose();
     for (final feld in _felder) {
       feld.controller
         ..removeListener(_onFeldChanged)
@@ -359,9 +299,7 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
 
   // ── Field validation ────────────────────────────────────────────────────
   //
-  // `user_recipes` only constrains `>= 0`; the much stricter `logged_meals`
-  // limits apply on conversion (`FitnessRecipe.toMealResult`), so a 50 000 kcal
-  // recipe could be created and never logged. They are enforced here already.
+  // Apply diary limits here too so a recipe can be logged after saving.
   //
   // Rejected, not clamped: clamping would silently store a number the user
   // never meant. Only the name is truncated, visibly, during input
@@ -528,11 +466,21 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
     );
   }
 
+  void _saveFailed(String message) {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _saving = false;
+      _saveError = message;
+    });
+    // Keep the entire message readable without squeezing out the editor.
+    if (_formScroll.hasClients) _formScroll.jumpTo(0);
+  }
+
   /// Freeze the validated draft before IO and close only after persistence.
   Future<void> _save() async {
     if (!_isValid || _saving || _photoBusy) return;
     if (!_sessionCurrent) {
-      setState(() => _saveError = context.l10n.recipeEditSessionChanged);
+      _saveFailed(context.l10n.recipeEditSessionChanged);
       return;
     }
     // `maxLength` caps the name at 160 GRAPHEMES, which can still be more
@@ -604,10 +552,7 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
 
     if (!mounted) return;
     if (!_sessionCurrent) {
-      setState(() {
-        _saving = false;
-        _saveError = context.l10n.recipeEditSessionChanged;
-      });
+      _saveFailed(context.l10n.recipeEditSessionChanged);
       return;
     }
     final drafted = FitnessRecipe(
@@ -657,24 +602,17 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
       try {
         delivery = await widget.onSave!(recipe);
       } catch (_) {
-        if (mounted) {
-          setState(() {
-            _saving = false;
-            _saveError = context.l10n.recipeEditSaveFailed;
-          });
-        }
+        if (mounted) _saveFailed(context.l10n.recipeEditSaveFailed);
         return;
       }
       if (!mounted) return;
       if (!_sessionCurrent) {
-        setState(() {
-          _saving = false;
-          _saveError = context.l10n.recipeEditSessionChanged;
-        });
+        _saveFailed(context.l10n.recipeEditSessionChanged);
         return;
       }
     }
-    Navigator.of(context).pop(
+    finishOwnRoute(
+      context,
       RezeptEntwurfErgebnis(
         rezept: recipe,
         fotoFehlgeschlagen: fotoFehlgeschlagen,
@@ -687,7 +625,7 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
   bool _saving = false;
 
   /// D5: guards every intercepted dismiss attempt (barrier tap and system back
-  /// via [PopScope], drag via [_DiscardDragGuard]) so retries do not stack
+  /// via [PopScope], drag via [SheetDismissGuard]) so retries do not stack
   /// dialogs.
   bool _discardDialogOpen = false;
 
@@ -700,9 +638,7 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
     );
     _discardDialogOpen = false;
     if (!mounted || !verwerfen) return;
-    // The dialog is already popped, so the sheet is topmost again. No result:
-    // discarded is not saved.
-    Navigator.of(context).pop();
+    finishOwnRoute(context);
   }
 
   @override
@@ -716,7 +652,7 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
         if (didPop) return;
         _askDiscard();
       },
-      child: _DiscardDragGuard(
+      child: SheetDismissGuard(
         active: _dirty || _saving,
         onDismissAttempt: _askDiscard,
         child: Padding(
@@ -740,13 +676,12 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
     // Large text on a phone: the pinned bands keep only what must stay in
     // reach (close and save); the title and the hint scroll with the form,
     // which otherwise got about 40 % of the sheet at 2x on 320 px.
-    final largeText =
-        !compact && MediaQuery.textScalerOf(context).scale(14) > 21;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 21;
     final title = widget.nutritionOnly
         ? l10n.recipeNutritionCorrect
         : widget.initialRecipe != null
         ? l10n.recipeEditTitle
-        : compact
+        : compact && !largeText
         ? l10n.navRecipes
         : l10n.recipesOwnTitle;
     final hint = _structured
@@ -830,10 +765,22 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
           Flexible(
             child: SingleChildScrollView(
               key: const ValueKey('recipe-create-scroll'),
+              controller: _formScroll,
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (_saveError != null) ...[
+                    SignalNote(
+                      _saveError!,
+                      key: const ValueKey('recipe-edit-save-error'),
+                      tone: t.danger,
+                      icon: AppIcons.error,
+                      boxed: true,
+                      liveRegion: true,
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   if (largeText) ...[
                     SheetTitle(title),
                     const SizedBox(height: 10),
@@ -930,7 +877,15 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
                     title: l10n.recipeEditCalculateIngredients,
                     subtitle: l10n.recipeEditCalculateHint,
                     value: _structured,
-                    onChanged: (value) => setState(() => _structured = value),
+                    onChanged: (value) => setState(() {
+                      _structured = value;
+                      // Reopening after an invalid field recreates the
+                      // selector. Keep its prefill and the calculation equal.
+                      if (value) {
+                        _batchServings ??=
+                            widget.initialRecipe?.batchServings ?? 1;
+                      }
+                    }),
                   ),
                   const SizedBox(height: 20),
                   ],
@@ -1108,16 +1063,6 @@ class _CreateRecipeSheetState extends State<_CreateRecipeSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (_saveError != null) ...[
-                    SignalNote(
-                      _saveError!,
-                      key: const ValueKey('recipe-edit-save-error'),
-                      tone: t.danger,
-                      icon: AppIcons.error,
-                      boxed: true,
-                    ),
-                    const SizedBox(height: 10),
-                  ],
                   if (!compact && !largeText && !widget.nutritionOnly) ...[
                     Text(
                       hint,

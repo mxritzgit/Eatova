@@ -51,8 +51,7 @@ String doneSummary(
   return parts.join(' · ');
 }
 
-/// The value a Last-time cell shows: "8 × 60 kg", "8", "60 kg" or a timed
-/// interval's length.
+/// A Last-time cell shows the copyable reps and/or weight.
 String lastTimeValue(
   TrainingSetActual set,
   TrainingExercise exercise,
@@ -61,9 +60,7 @@ String lastTimeValue(
   final weight = set.weightKg == null
       ? null
       : l.trainingHistoryWeightValue(formatTrainingWeight(set.weightKg!, l));
-  if (exercise.isTimed) {
-    return weight ?? formatClock(exercise.durationSeconds ?? 0);
-  }
+  if (exercise.isTimed) return weight ?? '–';
   final reps = '${set.reps ?? '–'}';
   return weight == null ? reps : '$reps × $weight';
 }

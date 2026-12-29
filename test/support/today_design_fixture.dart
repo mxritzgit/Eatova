@@ -4,7 +4,7 @@
 // Mon 2026-09-28 19:00; budget 2,123 = goal 2,050 + 73 activity credit from
 // 1,392 steps (140 kg / 180 cm / male); 1,221 kcal eaten with P/C/F
 // 111/144/20 of 162/222/57; breakfast 401, lunch 597, snacks 223, dinner
-// open; a selected plan whose next workout is "Upper Body Push" (≈ 50 min);
+// open; a selected plan whose next workout is "Upper Body Push" (≈ 61 min);
 // streak 1.
 
 import 'dart:async';
@@ -192,7 +192,7 @@ const FitnessRecipe designOwnRecipe = FitnessRecipe(
   userCreated: true,
 );
 
-/// Five exercises of 4 x 10 with 160 s rest: the app's estimate is 50 min.
+/// Five exercises of 4 × 10 with a 160 s rest between all 20 sets.
 TrainingPlan designPlan() => TrainingPlan(
   id: 'design-plan',
   proposal: CoachTrainingProposal(

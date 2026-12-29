@@ -64,7 +64,7 @@ void main() {
     'editing Coach recipe prefills values and preserves identity and history',
     (tester) async {
       pinPhoneViewport(tester);
-      final previousDiarySnapshot = original.toMealResult();
+      final previousDiarySnapshot = original.toMealResultForServings(1);
       final saved = <FitnessRecipe>[];
       await openEditor(
         tester,
@@ -141,23 +141,32 @@ void main() {
   testWidgets(
     'nondurable save retains draft and retries without reporting success',
     (tester) async {
-      pinPhoneViewport(tester);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      addTearDown(tester.view.reset);
       var attempts = 0;
       await openEditor(
         tester,
+        textScale: 2,
         save: (_) async {
           if (++attempts == 1) throw StateError('private backend detail');
           return SyncDelivery.delivered;
         },
       );
+      await tester.ensureVisible(field('name'));
       await tester.enterText(field('name'), 'Retry bowl');
+      await tester.pumpAndSettle();
       await tester.tap(field('save'));
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('recipe-edit-save-error')),
-        findsOneWidget,
-      );
+      final error = find.byKey(const ValueKey('recipe-edit-save-error'));
+      final viewport = tester.getRect(field('scroll'));
+      expect(viewport.contains(tester.getTopLeft(error)), isTrue);
       expect(find.textContaining('private backend detail'), findsNothing);
+      await tester.ensureVisible(field('name'));
+      await tester.pumpAndSettle();
+      expect(field('name').hitTestable(), findsOneWidget);
+      expect(field('save').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
       expect(
         tester.widget<TextField>(field('name')).controller!.text,
         'Retry bowl',

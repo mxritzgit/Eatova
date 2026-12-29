@@ -420,12 +420,14 @@ async function googleNotification(
   const subscription = notification.subscriptionNotification;
   const voided = notification.voidedPurchaseNotification;
   let purchaseToken: unknown;
+  let voidedOrderId: string | null = null;
   if (isRecord(subscription)) {
     purchaseToken = subscription.purchaseToken;
   } else if (isRecord(voided)) {
     // productType 1 is a subscription; one-time products are not Premium.
     if (voided.productType !== 1) return handled('ignored');
     purchaseToken = voided.purchaseToken;
+    voidedOrderId = text(voided.orderId);
   } else {
     return handled('ignored');
   }
@@ -459,6 +461,13 @@ async function googleNotification(
     return handled('ignored');
   }
   const row = mapped.row;
+  // Renewals share a token but have distinct order IDs. Only the successful
+  // order of the selected line item proves a match. Otherwise rely on Play.
+  let status: StoreStatus = row.status;
+  if (voidedOrderId !== null && mapped.latestSuccessfulOrderId !== null) {
+    if (voidedOrderId !== mapped.latestSuccessfulOrderId) return handled('ignored');
+    status = 'revoked';
+  }
   const owner = await ownerOf(ctx, 'google', purchaseToken, row.obfuscatedAccountId);
   if (owner === null) {
     note('google: unknown owner');
@@ -471,7 +480,7 @@ async function googleNotification(
       storeKey: purchaseToken,
       productId: row.productId,
       basePlanId: row.basePlanId,
-      status: isRecord(subscription) ? row.status : 'revoked',
+      status,
       expiresAt: row.expiresAt,
       autoRenewing: row.autoRenewing,
       environment: row.environment,

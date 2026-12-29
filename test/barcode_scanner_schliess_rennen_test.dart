@@ -299,22 +299,71 @@ void main() {
         tester.view.devicePixelRatio = 1;
         tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 24);
         addTearDown(tester.view.reset);
-        await _oeffneScannerUeberSheet(
-          tester, platform, _Ergebnis(), textScale: 2,
-        );
-        final hint = tester.getRect(
-          find.byKey(const ValueKey('barcode-scanner-hint')),
-        );
+        final ergebnis = _Ergebnis();
+        await _oeffneScannerUeberSheet(tester, platform, ergebnis, textScale: 2);
+        final hint = find.byKey(const ValueKey('barcode-scanner-hint'));
         final frame = tester.getRect(
           find.byKey(const ValueKey('barcode-scan-frame')),
         );
-        expect(hint.bottom, lessThanOrEqualTo(frame.top));
+        expect(tester.getRect(hint).bottom, lessThanOrEqualTo(frame.top));
         for (final key in [
           for (final slot in MealSlot.values) 'barcode-slot-${slot.name}',
           'barcode-close-button',
         ]) {
           expect(find.byKey(ValueKey(key)).hitTestable(), findsOneWidget);
         }
+        expect(tester.takeException(), isNull);
+
+        // A stopped analyzer replaces the viewfinder with a long recovery
+        // message. Its action must remain reachable on the same small phone.
+        platform._barcodes.addError(StateError('scanner stopped'));
+        await tester.pumpAndSettle();
+        expect(hint, findsNothing);
+        final typeIn = find.byKey(const ValueKey('barcode-type-in'));
+        await tester.ensureVisible(typeIn);
+        expect(typeIn.hitTestable(), findsOneWidget);
+        final restart = find.byKey(const ValueKey('barcode-analyzer-restart'));
+        await tester.ensureVisible(restart);
+        expect(restart.hitTestable(), findsOneWidget);
+        await tester.tap(restart);
+        await tester.pumpAndSettle();
+        expect(platform.startCalls, 2);
+        expect(restart, findsNothing);
+        expect(hint, findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // A live camera can still fail to read a torn label.
+        await tester.tap(typeIn);
+        await tester.pumpAndSettle();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+        await tester.pumpAndSettle();
+        final field = find.byKey(const ValueKey('barcode-manual-field'));
+        await tester.ensureVisible(field);
+        expect(field.hitTestable(), findsOneWidget);
+        expect(hint, findsNothing);
+        expect(platform.stopCalls, 2);
+        // A valid 13-digit prefix is not a valid paste.
+        await tester.enterText(field, '40063813339312');
+        await tester.pumpAndSettle();
+        final submit = find.byKey(const ValueKey('barcode-manual-submit'));
+        await tester.ensureVisible(submit);
+        expect(submit.hitTestable(), findsOneWidget);
+        await tester.tap(submit);
+        await tester.pumpAndSettle();
+        expect(ergebnis.geschlossen, isFalse);
+        expect(tester.widget<TextField>(field).decoration!.errorText, isNotNull);
+
+        // Cancelling restores the live preview as the keyboard slides away.
+        final back = find.byKey(const ValueKey('barcode-manual-back'));
+        await tester.ensureVisible(back);
+        await tester.tap(back);
+        await tester.pumpAndSettle();
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(hint, findsOneWidget);
+        platform.emit('4006381333931');
+        await tester.pumpAndSettle();
+        expect(ergebnis.code, '4006381333931');
         expect(tester.takeException(), isNull);
       },
     );

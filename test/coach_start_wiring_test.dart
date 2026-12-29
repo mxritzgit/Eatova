@@ -352,13 +352,21 @@ void main() {
       expect(_field(tester), 'my own question');
     });
 
-    testWidgets('pills and chips are disabled while the quota is used up', (
+    testWidgets('only meal logging stays available at the Coach limit', (
       tester,
     ) async {
       final handle = tester.ensureSemantics();
       final svc = _Coach.create()
         ..quota = const ChatQuotaSnapshot(used: 5, remaining: 0, dailyLimit: 5);
-      await _pump(tester, service: svc);
+      final opened = <String>[];
+      await _pump(
+        tester,
+        service: svc,
+        onDescribeMeal: (text) async {
+          opened.add(text);
+          return false;
+        },
+      );
       for (final key in [
         'coach-log-primary',
         'coach-log-secondary',
@@ -373,6 +381,8 @@ void main() {
         );
         await _tap(tester, find.byKey(ValueKey(key)));
       }
+      await _tap(tester, find.byKey(const ValueKey('coach-try-meal')));
+      expect(opened, ['']);
       expect(svc.sent, isEmpty);
       expect(_field(tester), isEmpty);
       expect(find.byKey(const ValueKey('coach-brief-submit')), findsNothing);
@@ -732,6 +742,37 @@ void main() {
           reason: 'no bubble: nothing went to the coach');
     });
 
+    testWidgets('a meal menu pick consumes only its unchanged prefix on Add', (
+      tester,
+    ) async {
+      final svc = _Coach.create();
+      final pending = Completer<bool>();
+      var opens = 0;
+      await _pump(
+        tester,
+        service: svc,
+        onDescribeMeal: (_) =>
+            ++opens == 1 ? pending.future : Future.value(true),
+      );
+      final field = find.byKey(const ValueKey('coach-input'));
+      final meal = find.byKey(const ValueKey('coach-command-meal'));
+      await tester.enterText(field, '/m');
+      await tester.pump();
+      await _tap(tester, meal);
+      await tester.enterText(field, 'My new draft');
+      pending.complete(true);
+      await tester.pumpAndSettle();
+      expect(_field(tester), 'My new draft');
+
+      await tester.enterText(field, '/M');
+      await tester.pump();
+      await _tap(tester, meal);
+      expect(opens, 2);
+      expect(_field(tester), isEmpty);
+      expect(find.byKey(const ValueKey('coach-command-menu')), findsNothing);
+      expect(svc.sent, isEmpty);
+    });
+
     testWidgets('a question prepared on another tab waits in the composer', (
       tester,
     ) async {
@@ -871,7 +912,11 @@ void main() {
       final handle = tester.ensureSemantics();
       final gate = Completer<CoachChatReply>();
       final svc = _GatedCoach(gate);
-      final l10n = await _pump(tester, service: svc);
+      final l10n = await _pump(
+        tester,
+        service: svc,
+        onDescribeMeal: (_) async => false,
+      );
       await _tap(tester, find.byKey(const ValueKey('coach-log-primary')));
       expect(svc.calls, 1);
       expect(find.byKey(const ValueKey('coach-empty')), findsNothing);
@@ -893,6 +938,7 @@ void main() {
         'coach-try-recipe',
         'coach-try-plan',
         'coach-try-log',
+        'coach-try-meal',
       ];
       for (final key in controls) {
         expect(
