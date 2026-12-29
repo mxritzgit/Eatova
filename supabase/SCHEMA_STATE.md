@@ -32,7 +32,7 @@ angewendet hat, prueft der Job `supabase-migration-drift` in
 `.github/workflows/security.yml`; die Bedienung steht in
 `supabase/SCHEMA_STATE_2026-06-07.md`.
 
-## Migrationen (62)
+## Migrationen (63)
 
 1. `20260516150000_create_profiles.sql`
 2. `20260516160000_app_data_schema.sql`
@@ -96,6 +96,7 @@ angewendet hat, prueft der Job `supabase-migration-drift` in
 60. `20261026100000_free_ai_pool.sql`
 61. `20261027100000_email_alias_guard.sql`
 62. `20261101100000_training_plan_sessions_per_week.sql`
+63. `20261226100000_apple_subscription_ordering.sql`
 
 ## Tabellen in `public` (31)
 
@@ -270,7 +271,7 @@ als dieselbe Bedingung; der Waechter prueft beide Varianten.
 | `recipe_revision_after` | **Eigentuemers** | `pg_catalog` | `service_role` | `20260920100000_offline_sync_versions.sql` |
 | `recipe_revision_before` | **Eigentuemers** | `pg_catalog` | `service_role` | `20260920100000_offline_sync_versions.sql` |
 | `record_store_notification` | **Eigentuemers** | `''` | `service_role` | `20261025100000_premium_subscriptions.sql` |
-| `record_store_subscription` | **Eigentuemers** | `''` | `service_role` | `20261025100000_premium_subscriptions.sql` |
+| `record_store_subscription` | **Eigentuemers** | `''` | `service_role` | `20261226100000_apple_subscription_ordering.sql` |
 | `record_tracking_day` | **Eigentuemers** | `public` | `authenticated`, `service_role` | `20260811120000_lifetime_stats_integrity.sql` |
 | `record_training_history` | **Eigentuemers** | `pg_catalog` | `service_role` | `20260910181000_training_history.sql` |
 | `refund_chat_quota` | **Eigentuemers** | `public` | `service_role` | `20260808210000_chat_quota_honesty.sql` |

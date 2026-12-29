@@ -650,12 +650,17 @@ POST only; body at most 256 KiB; an IP gate before any verification.
   `email` equal to `EATOVA_PUBSUB_PUSH_SA_EMAIL` and verified, not expired.
   Then `message.data` is decoded and `packageName` checked. A
   `subscriptionNotification` re-fetches `subscriptionsv2` and records the
-  result, a `voidedPurchaseNotification` revokes, a `testNotification`
-  answers 200.
+  result. A `voidedPurchaseNotification` revokes the matching successful
+  order. A different renewal's void is ignored. Without both IDs the
+  state returned by Play is authoritative. See [renewal order IDs](https://developer.android.com/google/play/billing/rtdn-reference#voided-purchase)
+  and [the successful order of a line item](https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2#subscriptionpurchaselineitem).
+  A `testNotification` answers 200.
 - **Repeats**: every delivery is verified and applied.
-  `record_store_subscription` orders events by `last_event_at`, so a repeated
-  Apple delivery writes the same signed state again and an older event is
-  `stale`; a Google delivery always re-reads the current state from Play.
+  With [the ordering migration](../supabase/migrations/20261226100000_apple_subscription_ordering.sql),
+  `record_store_subscription` checks ownership first. For Apple it then
+  compares purchase dates before signature times. A later signature for a
+  previous period cannot displace the current purchase. A Google delivery
+  re-reads the current state from Play.
   Either way a repeat adds no change of its own; it only refreshes
   `last_verified_at` and `updated_at`. Afterwards
   `record_store_notification` (Apple `notificationUUID`, Pub/Sub

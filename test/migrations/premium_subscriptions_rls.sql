@@ -349,6 +349,10 @@ set local role service_role;
 select pg_temp.require(public.record_store_subscription('a7000000-0000-4000-8000-000000000001','apple','otid-1',
   'eatova_premium_monthly',null,'active',now()+interval '30 days',null,'sandbox','PURCHASED',null,null,'t-1',
   now()-interval '2 days',true,now()-interval '2 days') ->> 'outcome' = 'stored','A buys on Apple');
+-- A refund can arrive before the signed proof of B's more recent purchase.
+select pg_temp.require(public.record_store_subscription('a7000000-0000-4000-8000-000000000001','apple','otid-1',
+  'eatova_premium_monthly',null,'revoked',now(),false,'sandbox','PURCHASED',null,null,'t-1',
+  now(),true,now()-interval '2 days') ->> 'outcome' = 'stored','A is refunded before B verifies');
 select pg_temp.require(public.record_store_subscription('a7000000-0000-4000-8000-000000000002','apple','otid-1',
   'eatova_premium_yearly',null,'active',now()+interval '365 days',null,'sandbox','PURCHASED',null,null,'t-2',
   now()-interval '1 hour',false,now()-interval '1 hour') = '{"outcome":"owned_by_other","tier":"free"}',
@@ -356,17 +360,53 @@ select pg_temp.require(public.record_store_subscription('a7000000-0000-4000-8000
 select pg_temp.require(public.record_store_subscription('a7000000-0000-4000-8000-000000000002','apple','otid-1',
   'eatova_premium_yearly',null,'active',now()+interval '365 days',null,'sandbox','PURCHASED',null,null,'t-2',
   now()-interval '1 hour',true,now()-interval '1 hour') = '{"outcome":"stored","tier":"premium"}',
-  'B''s newer purchase with its own token moves the row');
+  'B''s newer purchase with its own token moves the row despite the later signed refund');
 select pg_temp.require(public.record_store_subscription('a7000000-0000-4000-8000-000000000001','apple','otid-1',
-  'eatova_premium_monthly',null,'active',now()+interval '30 days',null,'sandbox','PURCHASED',null,null,'t-1',
-  now(),true,now()-interval '2 days') ->> 'outcome' = 'owned_by_other','A''s older purchase cannot move it back');
+  'eatova_premium_monthly',null,'revoked',now(),false,'sandbox','PURCHASED',null,null,'t-1',
+  now(),true,now()-interval '2 days') ->> 'outcome' = 'owned_by_other','A''s replayed refund cannot move it back');
 select pg_temp.require(public.record_store_subscription('a7000000-0000-4000-8000-000000000002','google','tok-a2',
   'eatova_premium','yearly','active','2099-01-03',true,'production',null,true,null,null,now(),true,now())
   ->> 'outcome' = 'owned_by_other','a Google purchase never rebinds');
 select pg_temp.require((select user_id='a7000000-0000-4000-8000-000000000002' and product_id='eatova_premium_yearly'
+  and status='active' and last_event_at=now()-interval '1 hour'
   and last_transaction_id='t-2' and last_purchase_at > now()-interval '2 hours'
   from public.store_subscriptions where store_key='otid-1')
   and (select user_id='a7000000-0000-4000-8000-000000000001' from public.store_subscriptions where store_key='tok-a2'),
   'the Apple row belongs to B, the Google row stays A''s');
+
+-- A refund of last month's transaction is signed after this month's renewal.
+-- Deliver the refund both before and after the renewal on the same account.
+do $$
+declare
+  buyer constant uuid := 'a7000000-0000-4000-8000-000000000003';
+  renewed constant timestamptz := now() - interval '3 days';
+  refunded constant timestamptz := now() - interval '2 days';
+  proof_time timestamptz;
+begin
+  perform public.record_store_subscription(buyer,'apple','otid-2','eatova_premium_monthly',null,
+    'revoked',renewed,null,'sandbox','PURCHASED',null,null,'old',now(),false,renewed-interval '30 days');
+  perform public.record_store_subscription(buyer,'apple','otid-2','eatova_premium_monthly',null,
+    'active',renewed+interval '30 days',true,'sandbox','PURCHASED',null,null,'current',renewed,false,renewed);
+  perform pg_temp.require(public.record_store_subscription(buyer,'apple','otid-2','eatova_premium_monthly',null,
+    'revoked',renewed,null,'sandbox','PURCHASED',null,null,'old',now(),false,renewed-interval '30 days')
+    ->> 'outcome' = 'stale','a refund for a previous Apple period cannot revoke a renewal');
+  perform pg_temp.require((select status='active' and last_transaction_id='current' and last_event_at=renewed
+    and last_purchase_at=renewed from public.store_subscriptions where store_key='otid-2'),
+    'the latest purchase owns its own signed date, even if its notification arrived second');
+
+  perform public.record_store_subscription(buyer,'apple','otid-2','eatova_premium_monthly',null,
+    'revoked',renewed+interval '30 days',false,'sandbox','PURCHASED',null,null,'current',refunded,false,renewed);
+  foreach proof_time in array array[null,renewed,refunded] loop
+    perform pg_temp.require(public.record_store_subscription(buyer,'apple','otid-2','eatova_premium_monthly',null,
+      'active',renewed+interval '30 days',null,'sandbox','PURCHASED',null,null,'current',proof_time,false,renewed)
+      ->> 'outcome' = 'stale','a missing, older or tied signature cannot undo a refund');
+  end loop;
+  perform pg_temp.require((select status='revoked' and last_event_at=refunded from public.store_subscriptions
+    where store_key='otid-2'),'the current period refund stands');
+  perform pg_temp.require(public.record_store_subscription(buyer,'apple','otid-2','eatova_premium_monthly',null,
+    'active',renewed+interval '30 days',true,'sandbox','PURCHASED',null,null,'current',now(),false,renewed)
+    ->> 'outcome' = 'stored','a later refund reversal is accepted');
+end;
+$$;
 rollback;
 \echo 'Premium tables, tier and legacy rules, store records, usage and provider ceiling checks passed.'

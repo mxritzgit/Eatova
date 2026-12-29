@@ -128,6 +128,7 @@ Deno.test('play_subscriptions: acknowledge posts to the v1 endpoint of the produ
 Deno.test('play_subscriptions: a yearly trial maps to the row record_store_subscription stores', () => {
   assertEquals(mapPlayPurchase(yearlyTrial(), OPTIONS), {
     ok: true,
+    latestSuccessfulOrderId: 'GPA.3375-4417-2275-01234',
     row: {
       platform: 'google',
       productId: 'eatova_premium',
